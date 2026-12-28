@@ -8,11 +8,11 @@ services:
     healthCheckPath: /health
     envVars:
       - key: DROIDPULSE_ADMIN_TOKEN
-        sync: false
+        generateValue: true
       - key: DROIDPULSE_DB_PATH
         value: /tmp/droidpulse.db
       - key: DROIDPULSE_CORS_ORIGINS
-        sync: false
+        value: https://droidpulse-admin.onrender.com
 
   - type: web
     name: droidpulse-admin
@@ -22,6 +22,6 @@ services:
     plan: free
     envVars:
       - key: NEXT_PUBLIC_API_URL
-        sync: false
+        value: https://droidpulse-api.onrender.com
       - key: NEXT_PUBLIC_WS_URL
-        sync: false
+        value: wss://droidpulse-api.onrender.com
