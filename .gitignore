@@ -73,3 +73,6 @@ credentials*.json
 
 local-farm/.env
 local-farm/agent-state.json
+
+__pycache__/
+*.pyc
