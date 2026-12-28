@@ -66,7 +66,7 @@ interface AuthState {
   isLoading: boolean;
   error: string | null;
 
-  login: (token: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
   logout: () => void;
   fetchLicense: () => Promise<void>;
   fetchLicenses: () => Promise<void>;
@@ -138,16 +138,16 @@ export const useAuthStore = create<AuthState>()(
       isLoading: true,
       error: null,
 
-      login: async (token: string) => {
+      login: async (email: string, password: string) => {
         set({ isLoading: true, error: null });
         try {
-          // Verifica token fazendo uma request de teste
-          await api.get('/admin/stats', { headers: { 'X-Admin-Token': token } });
+          const response = await api.post('/auth/login', { email, password });
+          const token = response.data.access_token;
           set({ adminToken: token, isAuthenticated: true, isLoading: false });
           // Carrega dados iniciais
           await get().refreshAll();
         } catch (error: any) {
-          set({ error: error.response?.data?.error || 'Token inválido', isLoading: false });
+          set({ error: error.response?.data?.detail || error.response?.data?.error || 'E-mail ou senha inválidos', isLoading: false });
           throw error;
         }
       },

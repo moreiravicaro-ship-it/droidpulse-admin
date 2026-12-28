@@ -16,7 +16,7 @@ O painel fica na porta `3000`, a API na porta `8000` e o SQLite fica no volume `
 
 Variáveis obrigatórias:
 
-- `DROIDPULSE_ADMIN_TOKEN`: token forte usado na tela de login. Nunca envie esse valor para o GitHub.
+- `DROIDPULSE_ADMIN_EMAIL` e `DROIDPULSE_ADMIN_PASSWORD`: login do painel. `DROIDPULSE_ADMIN_TOKEN`: segredo interno da sessão. Nunca envie esses valores para o GitHub.
 - `NEXT_PUBLIC_API_URL`: URL pública HTTPS da API, por exemplo `https://api.seudominio.com.br`.
 - `NEXT_PUBLIC_WS_URL`: URL pública WSS, por exemplo `wss://api.seudominio.com.br`.
 - `DROIDPULSE_CORS_ORIGINS`: URL pública do painel, por exemplo `https://admin.seudominio.com.br`.
@@ -32,7 +32,7 @@ O arquivo `render.yaml` prepara dois serviços Docker:
 
 Depois de enviar o repositório ao GitHub, crie um Blueprint no Render apontando para este repositório e preencha as variáveis marcadas como `sync: false`:
 
-1. No serviço da API, defina `DROIDPULSE_ADMIN_TOKEN` com um token forte.
+1. No serviço da API, defina e-mail, senha e token interno fortes.
 2. Publique primeiro a API e copie sua URL HTTPS.
 3. No painel, defina `NEXT_PUBLIC_API_URL` com a URL HTTPS da API e `NEXT_PUBLIC_WS_URL` com a mesma URL trocando `https` por `wss`.
 4. Depois que o painel tiver URL, volte à API e defina `DROIDPULSE_CORS_ORIGINS` com a URL HTTPS do painel.

@@ -9,6 +9,10 @@ services:
     envVars:
       - key: DROIDPULSE_ADMIN_TOKEN
         generateValue: true
+      - key: DROIDPULSE_ADMIN_EMAIL
+        value: moreiravicaro@gmail.com
+      - key: DROIDPULSE_ADMIN_PASSWORD
+        generateValue: true
       - key: DROIDPULSE_DB_PATH
         value: /tmp/droidpulse.db
       - key: DROIDPULSE_CORS_ORIGINS

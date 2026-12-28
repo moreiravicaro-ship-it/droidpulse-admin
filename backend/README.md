@@ -18,7 +18,7 @@ Em outro terminal, rode o painel com:
 NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
 ```
 
-Use o mesmo valor de `DROIDPULSE_ADMIN_TOKEN` na tela de login do painel. Em produção, troque o token, restrinja `DROIDPULSE_CORS_ORIGINS` ao domínio do painel e coloque a API atrás de HTTPS.
+Entre no painel com `DROIDPULSE_ADMIN_EMAIL` e `DROIDPULSE_ADMIN_PASSWORD`. O `DROIDPULSE_ADMIN_TOKEN` é o segredo interno que assina a sessão. Em produção, troque o token, restrinja `DROIDPULSE_CORS_ORIGINS` ao domínio do painel e coloque a API atrás de HTTPS.
 
 ## Endpoints
 

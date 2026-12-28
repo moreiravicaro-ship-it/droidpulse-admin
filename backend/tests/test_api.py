@@ -3,6 +3,8 @@ import sys
 from pathlib import Path
 
 os.environ["DROIDPULSE_ADMIN_TOKEN"] = "test-token"
+os.environ["DROIDPULSE_ADMIN_EMAIL"] = "admin@example.com"
+os.environ["DROIDPULSE_ADMIN_PASSWORD"] = "senha-teste"
 os.environ["DROIDPULSE_DB_PATH"] = str(Path(__file__).with_name("test-droidpulse.db"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -67,3 +69,13 @@ def test_license_devices_and_shifts_flow():
     assert stats["active_licenses"] == 1
     assert stats["total_devices"] == 2
     assert stats["revenue_estimate_monthly"] == 97
+
+
+def test_email_password_login():
+    bad = client.post("/auth/login", json={"email": "admin@example.com", "password": "errada"})
+    assert bad.status_code == 401
+    ok = client.post("/auth/login", json={"email": "ADMIN@example.com", "password": "senha-teste"})
+    assert ok.status_code == 200
+    token = ok.json()["access_token"]
+    stats = client.get("/admin/stats", headers={"X-Admin-Token": token})
+    assert stats.status_code == 200

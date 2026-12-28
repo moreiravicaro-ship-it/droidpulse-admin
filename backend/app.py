@@ -1,5 +1,10 @@
+import base64
+import hashlib
+import hmac
+import json
 import os
 import secrets
+import time
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -14,6 +19,8 @@ DB_PATH = Path(os.getenv("DROIDPULSE_DB_PATH", BASE_DIR / "droidpulse.db"))
 ADMIN_TOKEN = os.getenv("DROIDPULSE_ADMIN_TOKEN", "").strip()
 if not ADMIN_TOKEN:
     raise RuntimeError("Defina DROIDPULSE_ADMIN_TOKEN antes de iniciar a API")
+ADMIN_EMAIL = os.getenv("DROIDPULSE_ADMIN_EMAIL", "").strip().lower()
+ADMIN_PASSWORD = os.getenv("DROIDPULSE_ADMIN_PASSWORD", "")
 CORS_ORIGINS = [origin.strip() for origin in os.getenv("DROIDPULSE_CORS_ORIGINS", "http://localhost:3000").split(",") if origin.strip()]
 
 @asynccontextmanager
@@ -104,9 +111,48 @@ def init_db() -> None:
 
 
 
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def make_session_token(email: str) -> str:
+    header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    payload = _b64(json.dumps({"sub": email, "exp": int(time.time()) + 60 * 60 * 12}, separators=(",", ":")).encode())
+    signature = _b64(hmac.new(ADMIN_TOKEN.encode(), f"{header}.{payload}".encode(), hashlib.sha256).digest())
+    return f"{header}.{payload}.{signature}"
+
+
+def valid_session_token(token: str) -> bool:
+    try:
+        header, payload, signature = token.split(".")
+        expected = _b64(hmac.new(ADMIN_TOKEN.encode(), f"{header}.{payload}".encode(), hashlib.sha256).digest())
+        if not secrets.compare_digest(signature, expected):
+            return False
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return data.get("sub") == ADMIN_EMAIL and int(data.get("exp", 0)) > int(time.time())
+    except Exception:
+        return False
+
+
 def require_admin(x_admin_token: str | None = Header(default=None)) -> None:
-    if not x_admin_token or not secrets.compare_digest(x_admin_token, ADMIN_TOKEN):
-        raise HTTPException(status_code=401, detail="Token administrativo inválido")
+    if not x_admin_token or not (secrets.compare_digest(x_admin_token, ADMIN_TOKEN) or valid_session_token(x_admin_token)):
+        raise HTTPException(status_code=401, detail="Sessão inválida ou expirada")
+
+
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=1, max_length=500)
+
+
+@app.post("/auth/login")
+def login(payload: LoginRequest) -> dict:
+    if not ADMIN_EMAIL or not ADMIN_PASSWORD:
+        raise HTTPException(status_code=503, detail="Login por e-mail e senha ainda não configurado")
+    email_ok = secrets.compare_digest(payload.email.strip().lower(), ADMIN_EMAIL)
+    password_ok = secrets.compare_digest(payload.password, ADMIN_PASSWORD)
+    if not (email_ok and password_ok):
+        raise HTTPException(status_code=401, detail="E-mail ou senha inválidos")
+    return {"access_token": make_session_token(ADMIN_EMAIL), "token_type": "bearer", "expires_in": 60 * 60 * 12}
 
 
 class CreateLicense(BaseModel):
