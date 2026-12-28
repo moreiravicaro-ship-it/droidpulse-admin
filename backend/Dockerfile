@@ -6,10 +6,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# adb é usado somente pelo provedor self-hosted redroid.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends adb ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py .
+COPY app.py providers.py worker.py .
 
 RUN mkdir -p /data && useradd --system --uid 10001 droidpulse && chown -R droidpulse:droidpulse /app /data
 USER droidpulse

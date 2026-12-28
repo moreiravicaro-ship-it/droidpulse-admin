@@ -130,3 +130,12 @@ O painel envia o token administrativo no header `X-Admin-Token` e espera estes e
 | `POST` | `/devices/stop-shift` | Parar turno |
 
 Listas podem retornar um array direto ou um objeto com `items`, `results` ou `data`.
+
+## Farm de celulares Android
+
+O DroidPulse inclui portal do cliente em `/cliente`, ativação por licença,
+isolamento por cliente, fila persistida de tarefas e worker com três
+provedores: `simulated` (sem custo), `vmos` (Android alugado) e `redroid`
+(self-hosted via ADB). Leia [FARM.md](FARM.md) antes de vender: VPS barato
+roda painel/API/banco/worker, mas a farm real exige VMOS ou servidor
+dedicado/VDS adequado para redroid.

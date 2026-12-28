@@ -47,3 +47,11 @@ Depois de enviar o repositório ao GitHub, crie um Blueprint no Render apontando
 - Confirmar `GET /health` na API.
 - Entrar no painel com o token e criar uma licença de teste.
 - Ligar emuladores Android, proxies e GPS reais ao provedor de infraestrutura escolhido.
+
+## Produção atual recomendada (farm)
+
+Use o `docker-compose.yml` atual: painel, API, worker, PostgreSQL, backup e
+Caddy opcional com `--profile https`. Copie `.env.deploy.example` para `.env`,
+troque todos os placeholders e mantenha `DROIDPULSE_PROVIDER=simulated` até
+contratar/vincular aparelhos reais. Para VMOS/redroid, proxy, requisitos de
+host e validação de 1 aparelho/TikTok, siga [FARM.md](FARM.md).

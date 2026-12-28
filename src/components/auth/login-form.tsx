@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { Smartphone, Lock, Mail, AlertCircle, Loader2, Eye, EyeOff } from 'lucide-react';
 
 interface LoginFormProps {
@@ -67,7 +68,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
             </button>
           </form>
           <div className="mt-8 pt-6 border-t border-dark-700 text-center text-sm text-dark-400">
-            <p>Acesso restrito ao administrador.</p>
+            <p>Acesso do administrador. Cliente? <Link className="text-primary-400" href="/cliente">Abrir portal do cliente</Link>.</p>
           </div>
         </div>
         <div className="mt-8 text-center text-xs text-dark-500">

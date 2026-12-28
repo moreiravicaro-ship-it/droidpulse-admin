@@ -1,0 +1,29 @@
+# EXEMPLO SELF-HOSTED — NÃO rode em VPS barato comum sem validar o host.
+# Requisitos: servidor dedicado/VDS, kernel com binder_linux/binderfs e
+# ashmem_linux ou memfd, Docker privileged, RAM/CPU suficientes e ADB
+# acessível somente pela rede privada/VPN. Nunca exponha 5555 na internet.
+# Ajuste imagem/versão e recursos após testar 1 instância.
+services:
+  redroid-1:
+    image: redroid/redroid:13.0.0_64only-latest
+    privileged: true
+    command:
+      - androidboot.redroid_width=1080
+      - androidboot.redroid_height=1920
+      - androidboot.redroid_dpi=480
+      - androidboot.redroid_fps=30
+      - androidboot.redroid_gpu_mode=guest
+    volumes:
+      - redroid-1-data:/data
+    # Sem ports públicas. O worker deve estar na mesma rede privada e usar
+    # external_device_id=redroid-1:5555.
+    networks:
+      - farm-private
+    restart: unless-stopped
+
+networks:
+  farm-private:
+    internal: true
+
+volumes:
+  redroid-1-data:
