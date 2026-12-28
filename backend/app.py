@@ -51,6 +51,9 @@ TERMS_VERSION = os.getenv("DROIDPULSE_TERMS_VERSION", "2026-12-28")
 INLINE_WORKER = os.getenv("DROIDPULSE_INLINE_WORKER", "1").strip().lower() in {"1", "true", "yes"}
 CORS_ORIGINS = [o for o in CORS_ORIGINS if o != "*" and re.match(r"^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$", o)]
 TASK_TYPES = {"install_app", "open_app", "swipe", "tap", "wait", "tiktok_routine", "device_start", "device_stop"}
+FARM_NODE_TOKEN_TTL_DAYS = int(os.getenv("DROIDPULSE_FARM_NODE_TOKEN_TTL_DAYS", "90"))
+FARM_PAIRING_TTL_MINUTES = int(os.getenv("DROIDPULSE_FARM_PAIRING_TTL_MINUTES", "15"))
+FARM_TASK_LEASE_SECONDS = int(os.getenv("DROIDPULSE_FARM_TASK_LEASE_SECONDS", "180"))
 
 
 def now() -> datetime:
@@ -359,6 +362,21 @@ def _init_db_once() -> None:
                 updated_at TEXT
             );
         """)
+        conn.executescript(f"""
+            CREATE TABLE IF NOT EXISTS farm_nodes (
+                id {pk}, name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                capacity INTEGER NOT NULL DEFAULT 4, max_concurrent INTEGER NOT NULL DEFAULT 4,
+                token_hash TEXT, token_expires_at TEXT, token_revoked_at TEXT,
+                agent_version TEXT, last_seen_at TEXT, paired_at TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS farm_pairing_codes (
+                id {pk}, node_id INTEGER NOT NULL REFERENCES farm_nodes(id) ON DELETE CASCADE,
+                code_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, used_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_farm_pairing_node ON farm_pairing_codes(node_id, id);
+        """)
         # Portal comercial: colunas adicionadas de forma idempotente.
         for column, definition in {
             "phone": "TEXT",
@@ -399,6 +417,20 @@ def _init_db_once() -> None:
         }.items():
             _add_column(conn, "devices", column, definition)
 
+        for column, definition in {
+            "farm_node_id": "INTEGER REFERENCES farm_nodes(id) ON DELETE SET NULL",
+            "local_slot": "INTEGER",
+        }.items():
+            _add_column(conn, "devices", column, definition)
+        for column, definition in {
+            "farm_node_id": "INTEGER REFERENCES farm_nodes(id) ON DELETE SET NULL",
+            "claimed_at": "TEXT",
+            "lease_expires_at": "TEXT",
+        }.items():
+            _add_column(conn, "tasks", column, definition)
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_farm_slot ON devices(farm_node_id, local_slot) WHERE farm_node_id IS NOT NULL AND local_slot IS NOT NULL")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_farm_queue ON tasks(provider, farm_node_id, status, id)")
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -418,7 +450,7 @@ app.add_middleware(
     allow_origins=CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Admin-Token", "X-Request-ID"],
+    allow_headers=["Authorization", "Content-Type", "X-Admin-Token", "X-Farm-Node-Token", "X-Request-ID"],
     max_age=600,
 )
 
@@ -771,7 +803,7 @@ class TaskCreate(BaseModel):
 
 class DeviceAssign(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    provider: Literal["simulated", "vmos", "redroid"] = "simulated"
+    provider: Literal["simulated", "vmos", "redroid", "local"] = "simulated"
     external_device_id: str | None = Field(default=None, max_length=200)
     provider_status: str = Field(default="provisioned", max_length=50)
     proxy_protocol: str | None = Field(default=None, max_length=20)
@@ -817,6 +849,7 @@ def device_dict(row: dict, customer_view: bool = False) -> dict:
         if result.get("customer_email"):
             result["customer_email"] = mask_email(result["customer_email"])
     result["simulated"] = (result.get("provider") or "simulated") == "simulated"
+    result["local_farm"] = (result.get("provider") or "") == "local"
     return result
 
 
@@ -2713,6 +2746,406 @@ def stop_shift(payload: StopShift) -> dict:
     return {"stopped_shifts": len(active), "reason": payload.reason}
 
 
+
+# ---------------------------------------------------------------------------
+# Farm local: agente outbound-only no PC do operador.
+# O agente inicia TODAS as conexões para a API (HTTPS). Nenhuma porta do PC,
+# do Docker ou do ADB é aberta para a internet. O token do nó é mostrado uma
+# única vez, guardado só como HMAC-SHA256, tem expiração e pode ser revogado
+# ou rotacionado pelo admin. Cada nó só enxerga tarefas de aparelhos que o
+# admin atribuiu explicitamente a ele (farm_node_id + local_slot).
+# ---------------------------------------------------------------------------
+
+class FarmNodeCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=2, max_length=80)
+    capacity: int = Field(default=4, ge=1, le=16)
+    max_concurrent: int = Field(default=4, ge=1, le=16)
+    token_ttl_days: int = Field(default=90, ge=1, le=365)
+
+
+class FarmPairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=16, max_length=200)
+    agent_version: str = Field(default="", max_length=40)
+
+
+class FarmSlotHeartbeat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    slot: int = Field(ge=1, le=16)
+    status: Literal["online", "offline", "error", "starting"] = "offline"
+
+
+class FarmHeartbeat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    agent_version: str = Field(default="", max_length=40)
+    slots: list[FarmSlotHeartbeat] = Field(default_factory=list, max_length=16)
+    running_task_ids: list[int] = Field(default_factory=list, max_length=16)
+
+
+class FarmClaimRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    max_tasks: int = Field(default=1, ge=1, le=8)
+
+
+class FarmTaskResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["completed", "failed"]
+    message: str = Field(default="", max_length=300)
+    error_code: str = Field(default="", max_length=60)
+
+
+class FarmDeviceAssign(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    local_slot: int = Field(ge=1, le=16)
+
+
+def _farm_secret_hash(secret: str) -> str:
+    return hmac.new(SESSION_SIGNING_KEY.encode(), secret.encode(), hashlib.sha256).hexdigest()
+
+
+def _farm_node_dict(row: dict, devices: list[dict] | None = None) -> dict:
+    last_seen = row.get("last_seen_at")
+    online = bool(last_seen and parse_dt(last_seen) > now() - timedelta(seconds=90) and row["status"] == "active")
+    result = {
+        "id": row["id"], "name": row["name"], "status": row["status"],
+        "capacity": row["capacity"], "max_concurrent": row["max_concurrent"],
+        "online": online, "agent_version": row.get("agent_version"),
+        "last_seen_at": last_seen, "paired_at": row.get("paired_at"),
+        "token_expires_at": row.get("token_expires_at"),
+        "token_revoked_at": row.get("token_revoked_at"),
+        "created_at": row["created_at"], "updated_at": row["updated_at"],
+    }
+    if devices is not None:
+        result["devices"] = [
+            {"id": d["id"], "local_slot": d.get("local_slot"), "status": d["status"],
+             "provider_status": d.get("provider_status"), "last_heartbeat": d.get("last_heartbeat")}
+            for d in devices
+        ]
+    return result
+
+
+def _issue_farm_token(conn: Connection, node: dict, ttl_days: int) -> tuple[str, str]:
+    secret = secrets.token_urlsafe(32)
+    token = f"dpnode_{node['id']}_{secret}"
+    expires = iso(now() + timedelta(days=max(1, min(ttl_days, 365))))
+    conn.execute(
+        "UPDATE farm_nodes SET token_hash = ?, token_expires_at = ?, token_revoked_at = NULL, status = 'active', updated_at = ? WHERE id = ?",
+        (_farm_secret_hash(token), expires, iso(now()), node["id"]),
+    )
+    return token, expires
+
+
+def _issue_pairing_code(conn: Connection, node_id: int) -> tuple[str, str]:
+    conn.execute("UPDATE farm_pairing_codes SET used_at = ? WHERE node_id = ? AND used_at IS NULL", (iso(now()), node_id))
+    code = "dp-pair-" + secrets.token_urlsafe(24)
+    expires = iso(now() + timedelta(minutes=max(1, min(FARM_PAIRING_TTL_MINUTES, 60))))
+    conn.execute(
+        "INSERT INTO farm_pairing_codes (node_id, code_hash, expires_at, created_at) VALUES (?, ?, ?, ?)",
+        (node_id, _farm_secret_hash(code), expires, iso(now())),
+    )
+    return code, expires
+
+
+def require_farm_node(x_farm_node_token: str | None = Header(default=None)) -> dict:
+    if not x_farm_node_token or len(x_farm_node_token) > 300:
+        raise HTTPException(status_code=401, detail="Token do nó inválido ou expirado")
+    init_db()
+    with db() as conn:
+        node = conn.execute("SELECT * FROM farm_nodes WHERE token_hash = ?", (_farm_secret_hash(x_farm_node_token.strip()),)).fetchone()
+    if not node or node["status"] != "active" or node.get("token_revoked_at"):
+        raise HTTPException(status_code=401, detail="Token do nó inválido ou expirado")
+    if not node.get("token_expires_at") or parse_dt(node["token_expires_at"]) <= now():
+        raise HTTPException(status_code=401, detail="Token do nó inválido ou expirado")
+    return node
+
+
+@app.post("/admin/farm-nodes", dependencies=[Depends(require_admin)], status_code=201)
+def admin_create_farm_node(payload: FarmNodeCreate) -> dict:
+    if payload.max_concurrent > payload.capacity:
+        raise HTTPException(status_code=422, detail="max_concurrent não pode passar da capacidade")
+    init_db()
+    created = iso(now())
+    with db() as conn:
+        cursor = conn.execute(
+            "INSERT INTO farm_nodes (name, status, capacity, max_concurrent, created_at, updated_at) VALUES (?, 'pending', ?, ?, ?, ?)",
+            (payload.name.strip(), payload.capacity, payload.max_concurrent, created, created),
+        )
+        node_id = int(cursor.lastrowid)
+        code, expires = _issue_pairing_code(conn, node_id)
+        node = conn.execute("SELECT * FROM farm_nodes WHERE id = ?", (node_id,)).fetchone()
+        audit(conn, "admin", "admin", "farm_node.created", "farm_node", node_id, {"capacity": payload.capacity})
+    return {"node": _farm_node_dict(node), "pairing_code": code, "pairing_expires_at": expires,
+            "token_ttl_days": payload.token_ttl_days,
+            "warning": "Código de pareamento de uso único. Guarde fora do Git e use em até 15 minutos."}
+
+
+@app.get("/admin/farm-nodes", dependencies=[Depends(require_admin)])
+def admin_list_farm_nodes() -> dict:
+    init_db()
+    with db() as conn:
+        nodes = conn.execute("SELECT * FROM farm_nodes ORDER BY id DESC").fetchall()
+        items = []
+        for node in nodes:
+            devices = conn.execute("SELECT * FROM devices WHERE farm_node_id = ? ORDER BY local_slot", (node["id"],)).fetchall()
+            items.append(_farm_node_dict(node, devices))
+    return {"items": items, "total": len(items)}
+
+
+@app.post("/admin/farm-nodes/{node_id}/pairing-code", dependencies=[Depends(require_admin)])
+def admin_new_pairing_code(node_id: int) -> dict:
+    init_db()
+    with db() as conn:
+        node = conn.execute("SELECT * FROM farm_nodes WHERE id = ?", (node_id,)).fetchone()
+        if not node or node["status"] == "revoked":
+            raise HTTPException(status_code=404, detail="Nó não encontrado ou revogado")
+        code, expires = _issue_pairing_code(conn, node_id)
+        audit(conn, "admin", "admin", "farm_node.pairing_code_issued", "farm_node", node_id, {})
+    return {"pairing_code": code, "pairing_expires_at": expires,
+            "warning": "Ao parear, o token anterior deste nó deixa de valer."}
+
+
+@app.post("/admin/farm-nodes/{node_id}/rotate-token", dependencies=[Depends(require_admin)])
+def admin_rotate_farm_token(node_id: int) -> dict:
+    init_db()
+    with db() as conn:
+        node = conn.execute("SELECT * FROM farm_nodes WHERE id = ?", (node_id,)).fetchone()
+        if not node or node["status"] == "revoked":
+            raise HTTPException(status_code=404, detail="Nó não encontrado ou revogado")
+        token, expires = _issue_farm_token(conn, node, FARM_NODE_TOKEN_TTL_DAYS)
+        audit(conn, "admin", "admin", "farm_node.token_rotated", "farm_node", node_id, {})
+    return {"node_token": token, "token_expires_at": expires,
+            "warning": "Token mostrado uma única vez. Atualize o agente local e reinicie-o."}
+
+
+@app.post("/admin/farm-nodes/{node_id}/revoke", dependencies=[Depends(require_admin)])
+def admin_revoke_farm_node(node_id: int) -> dict:
+    init_db()
+    with db() as conn:
+        node = conn.execute("SELECT * FROM farm_nodes WHERE id = ?", (node_id,)).fetchone()
+        if not node:
+            raise HTTPException(status_code=404, detail="Nó não encontrado")
+        conn.execute(
+            "UPDATE farm_nodes SET status = 'revoked', token_hash = NULL, token_revoked_at = ?, updated_at = ? WHERE id = ?",
+            (iso(now()), iso(now()), node_id),
+        )
+        conn.execute("UPDATE farm_pairing_codes SET used_at = ? WHERE node_id = ? AND used_at IS NULL", (iso(now()), node_id))
+        # Tarefas em andamento voltam para a fila; o nó revogado não reporta mais.
+        conn.execute(
+            "UPDATE tasks SET status = 'queued', farm_node_id = NULL, claimed_at = NULL, lease_expires_at = NULL, updated_at = ? WHERE farm_node_id = ? AND status = 'running'",
+            (iso(now()), node_id),
+        )
+        audit(conn, "admin", "admin", "farm_node.revoked", "farm_node", node_id, {})
+        node = conn.execute("SELECT * FROM farm_nodes WHERE id = ?", (node_id,)).fetchone()
+    return {"node": _farm_node_dict(node)}
+
+
+@app.put("/admin/farm-nodes/{node_id}/devices/{device_id}", dependencies=[Depends(require_admin)])
+def admin_assign_device_to_farm_node(node_id: int, device_id: int, payload: FarmDeviceAssign) -> dict:
+    init_db()
+    with db() as conn:
+        node = conn.execute("SELECT * FROM farm_nodes WHERE id = ?", (node_id,)).fetchone()
+        device = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+        if not node or node["status"] == "revoked":
+            raise HTTPException(status_code=404, detail="Nó não encontrado ou revogado")
+        if not device:
+            raise HTTPException(status_code=404, detail="Dispositivo não encontrado")
+        if payload.local_slot > int(node["capacity"]):
+            raise HTTPException(status_code=422, detail="Slot acima da capacidade do nó")
+        clash = conn.execute(
+            "SELECT id FROM devices WHERE farm_node_id = ? AND local_slot = ? AND id <> ?",
+            (node_id, payload.local_slot, device_id),
+        ).fetchone()
+        if clash:
+            raise HTTPException(status_code=409, detail="Slot já ocupado neste nó")
+        conn.execute(
+            "UPDATE devices SET farm_node_id = ?, local_slot = ?, provider = 'local', external_device_id = ?, provider_status = 'provisioned', updated_at = ? WHERE id = ?",
+            (node_id, payload.local_slot, f"redroid-{payload.local_slot}:5555", iso(now()), device_id),
+        )
+        audit(conn, "admin", "admin", "farm_node.device_assigned", "device", device_id,
+              {"farm_node_id": node_id, "local_slot": payload.local_slot})
+        updated = conn.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
+    return device_dict(updated)
+
+
+@app.delete("/admin/farm-nodes/{node_id}/devices/{device_id}", dependencies=[Depends(require_admin)])
+def admin_unassign_device_from_farm_node(node_id: int, device_id: int) -> dict:
+    init_db()
+    with db() as conn:
+        cursor = conn.execute(
+            "UPDATE devices SET farm_node_id = NULL, local_slot = NULL, provider_status = 'not_provisioned', updated_at = ? WHERE id = ? AND farm_node_id = ?",
+            (iso(now()), device_id, node_id),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Aparelho não está neste nó")
+        audit(conn, "admin", "admin", "farm_node.device_unassigned", "device", device_id, {"farm_node_id": node_id})
+    return {"ok": True}
+
+
+@app.post("/farm-agent/pair")
+def farm_agent_pair(payload: FarmPairRequest, request: Request) -> dict:
+    enforce_rate_limit(request, "farm-pair", 10, 600)
+    init_db()
+    with db() as conn:
+        row = conn.execute(
+            "SELECT * FROM farm_pairing_codes WHERE code_hash = ? AND used_at IS NULL",
+            (_farm_secret_hash(payload.code.strip()),),
+        ).fetchone()
+        if not row or parse_dt(row["expires_at"]) <= now():
+            raise HTTPException(status_code=401, detail="Código de pareamento inválido ou expirado")
+        node = conn.execute("SELECT * FROM farm_nodes WHERE id = ?", (row["node_id"],)).fetchone()
+        if not node or node["status"] == "revoked":
+            raise HTTPException(status_code=401, detail="Código de pareamento inválido ou expirado")
+        cursor = conn.execute(
+            "UPDATE farm_pairing_codes SET used_at = ? WHERE id = ? AND used_at IS NULL", (iso(now()), row["id"])
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=401, detail="Código de pareamento inválido ou expirado")
+        token, expires = _issue_farm_token(conn, node, FARM_NODE_TOKEN_TTL_DAYS)
+        conn.execute(
+            "UPDATE farm_nodes SET paired_at = ?, last_seen_at = ?, agent_version = ?, updated_at = ? WHERE id = ?",
+            (iso(now()), iso(now()), payload.agent_version[:40] or None, iso(now()), node["id"]),
+        )
+        audit(conn, "farm_node", node["id"], "farm_node.paired", "farm_node", node["id"], {})
+        node = conn.execute("SELECT * FROM farm_nodes WHERE id = ?", (node["id"],)).fetchone()
+    return {"node": _farm_node_dict(node), "node_token": token, "token_expires_at": expires,
+            "poll_seconds": 5, "heartbeat_seconds": 30}
+
+
+@app.post("/farm-agent/heartbeat")
+def farm_agent_heartbeat(payload: FarmHeartbeat, request: Request, node: dict = Depends(require_farm_node)) -> dict:
+    enforce_rate_limit(request, "farm-heartbeat", 240, 600, str(node["id"]))
+    slots = {item.slot: item.status for item in payload.slots if item.slot <= int(node["capacity"])}
+    if len(slots) != len(payload.slots):
+        raise HTTPException(status_code=422, detail="Slot duplicado ou acima da capacidade")
+    lease = iso(now() + timedelta(seconds=max(60, min(FARM_TASK_LEASE_SECONDS, 900))))
+    with db() as conn:
+        conn.execute(
+            "UPDATE farm_nodes SET last_seen_at = ?, agent_version = COALESCE(NULLIF(?, ''), agent_version), updated_at = ? WHERE id = ?",
+            (iso(now()), payload.agent_version[:40], iso(now()), node["id"]),
+        )
+        for slot, status in slots.items():
+            provider_status = {"online": "active", "starting": "provisioned", "offline": "error", "error": "error"}[status]
+            conn.execute(
+                "UPDATE devices SET provider_status = ?, last_heartbeat = ?, updated_at = ? WHERE farm_node_id = ? AND local_slot = ?",
+                (provider_status, iso(now()), iso(now()), node["id"], slot),
+            )
+        for task_id in payload.running_task_ids:
+            conn.execute(
+                "UPDATE tasks SET lease_expires_at = ?, updated_at = ? WHERE id = ? AND farm_node_id = ? AND status = 'running'",
+                (lease, iso(now()), int(task_id), node["id"]),
+            )
+        # Lease vencida: devolve para a fila (agente caiu/PC desligou).
+        conn.execute(
+            "UPDATE tasks SET status = 'queued', farm_node_id = NULL, claimed_at = NULL, lease_expires_at = NULL, updated_at = ? WHERE provider = 'local' AND status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
+            (iso(now()), iso(now())),
+        )
+    return {"ok": True, "server_time": iso(now()), "heartbeat_seconds": 30, "poll_seconds": 5}
+
+
+@app.post("/farm-agent/tasks/claim")
+def farm_agent_claim(payload: FarmClaimRequest, request: Request, node: dict = Depends(require_farm_node)) -> dict:
+    enforce_rate_limit(request, "farm-claim", 600, 600, str(node["id"]))
+    claimed: list[dict] = []
+    with db() as conn:
+        conn.execute(
+            "UPDATE farm_nodes SET last_seen_at = ?, updated_at = ? WHERE id = ?", (iso(now()), iso(now()), node["id"])
+        )
+        conn.execute(
+            "UPDATE tasks SET status = 'queued', farm_node_id = NULL, claimed_at = NULL, lease_expires_at = NULL, updated_at = ? WHERE provider = 'local' AND status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
+            (iso(now()), iso(now())),
+        )
+        running = conn.execute(
+            "SELECT COUNT(*) AS total FROM tasks WHERE farm_node_id = ? AND status = 'running'", (node["id"],)
+        ).fetchone()["total"]
+        allowance = max(0, min(payload.max_tasks, int(node["max_concurrent"]) - int(running)))
+        for _ in range(allowance):
+            task = conn.execute(
+                """
+                SELECT t.*, d.local_slot AS local_slot
+                FROM tasks t
+                JOIN devices d ON d.id = t.device_id
+                JOIN licenses l ON l.id = t.license_id
+                LEFT JOIN customers c ON c.id = l.customer_id
+                WHERE t.status = 'queued' AND t.provider = 'local'
+                  AND d.farm_node_id = ? AND d.local_slot IS NOT NULL
+                  AND d.status <> 'disabled' AND l.status = 'active' AND l.expires_at > ?
+                  AND (c.id IS NULL OR c.status = 'active')
+                  AND (t.scheduled_at IS NULL OR t.scheduled_at <= ?)
+                ORDER BY t.id LIMIT 1
+                """,
+                (node["id"], iso(now()), iso(now())),
+            ).fetchone()
+            if not task:
+                break
+            lease = iso(now() + timedelta(seconds=max(60, min(FARM_TASK_LEASE_SECONDS, 900))))
+            cursor = conn.execute(
+                "UPDATE tasks SET status = 'running', farm_node_id = ?, claimed_at = ?, lease_expires_at = ?, attempts = attempts + 1, started_at = ?, updated_at = ? WHERE id = ? AND status = 'queued'",
+                (node["id"], iso(now()), lease, iso(now()), iso(now()), task["id"]),
+            )
+            if cursor.rowcount == 0:
+                continue
+            try:
+                task_payload = json.loads(task["payload_json"] or "{}")
+            except json.JSONDecodeError:
+                task_payload = {}
+            claimed.append({
+                "id": task["id"], "device_id": task["device_id"], "local_slot": task["local_slot"],
+                "task_type": task["task_type"], "payload": task_payload,
+                "lease_expires_at": lease, "attempts": int(task["attempts"] or 0) + 1,
+            })
+    return {"tasks": claimed, "poll_seconds": 5}
+
+
+@app.post("/farm-agent/tasks/{task_id}/heartbeat")
+def farm_agent_task_heartbeat(task_id: int, node: dict = Depends(require_farm_node)) -> dict:
+    lease = iso(now() + timedelta(seconds=max(60, min(FARM_TASK_LEASE_SECONDS, 900))))
+    with db() as conn:
+        cursor = conn.execute(
+            "UPDATE tasks SET lease_expires_at = ?, updated_at = ? WHERE id = ? AND farm_node_id = ? AND status = 'running'",
+            (lease, iso(now()), task_id, node["id"]),
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Tarefa não está atribuída a este nó")
+    return {"ok": True, "lease_expires_at": lease}
+
+
+@app.post("/farm-agent/tasks/{task_id}/result")
+def farm_agent_task_result(task_id: int, payload: FarmTaskResult, request: Request, node: dict = Depends(require_farm_node)) -> dict:
+    enforce_rate_limit(request, "farm-result", 600, 600, str(node["id"]))
+    safe_message = re.sub(r"https?://\S+", "[url omitida]", payload.message).strip()[:300]
+    safe_code = re.sub(r"[^A-Za-z0-9_.-]", "", payload.error_code)[:60]
+    with db() as conn:
+        task = conn.execute(
+            "SELECT * FROM tasks WHERE id = ? AND farm_node_id = ? AND status = 'running'", (task_id, node["id"])
+        ).fetchone()
+        if not task:
+            raise HTTPException(status_code=404, detail="Tarefa não está atribuída a este nó")
+        if task.get("lease_expires_at") and parse_dt(task["lease_expires_at"]) <= now():
+            raise HTTPException(status_code=409, detail="Lease da tarefa expirou; ela voltará para a fila")
+        result = {"simulated": False, "message": safe_message or ("Concluída no nó local." if payload.status == "completed" else "Falhou no nó local."),
+                  "error_code": safe_code or None, "farm_node_id": node["id"]}
+        conn.execute(
+            "UPDATE tasks SET status = ?, result_json = ?, error = ?, completed_at = ?, lease_expires_at = NULL, updated_at = ? WHERE id = ? AND farm_node_id = ? AND status = 'running'",
+            (payload.status, json.dumps(result), None if payload.status == "completed" else (safe_code or "local_task_failed"),
+             iso(now()), iso(now()), task_id, node["id"]),
+        )
+        if payload.status == "completed":
+            new_status = "stopped" if task["task_type"] == "device_stop" else "running"
+            conn.execute(
+                "UPDATE devices SET status = ?, provider_status = 'active', last_heartbeat = ?, updated_at = ? WHERE id = ? AND farm_node_id = ?",
+                (new_status, iso(now()), iso(now()), task["device_id"], node["id"]),
+            )
+        elif task["task_type"] in {"device_start", "device_stop"}:
+            conn.execute(
+                "UPDATE devices SET status = 'error', provider_status = 'error', last_heartbeat = ?, updated_at = ? WHERE id = ? AND farm_node_id = ?",
+                (iso(now()), iso(now()), task["device_id"], node["id"]),
+            )
+        audit(conn, "farm_node", node["id"], f"farm_task.{payload.status}", "task", task_id,
+              {"device_id": task["device_id"], "error_code": safe_code or None})
+    return {"ok": True, "task_id": task_id, "status": payload.status}
+
+
 def _finish_task(task_id: int, status: str, result: dict | None = None, error: str | None = None, external_id: str | None = None) -> None:
     completed = iso(now()) if status in {"completed", "failed"} else None
     with db() as conn:
@@ -2809,7 +3242,7 @@ def process_next_task() -> bool:
     # Primeiro consulta tarefas reais já submetidas.
     with db() as conn:
         submitted = conn.execute(
-            "SELECT * FROM tasks WHERE status = 'submitted' AND external_task_id IS NOT NULL ORDER BY updated_at, id LIMIT 1"
+            "SELECT * FROM tasks WHERE status = 'submitted' AND provider <> 'local' AND external_task_id IS NOT NULL ORDER BY updated_at, id LIMIT 1"
         ).fetchone()
     if submitted and parse_dt(submitted["updated_at"]) > now() - timedelta(seconds=10):
         submitted = None
@@ -2830,14 +3263,14 @@ def process_next_task() -> bool:
             task = conn.execute(
                 """
                 SELECT * FROM tasks
-                WHERE status = 'queued' AND (scheduled_at IS NULL OR scheduled_at <= ?)
+                WHERE status = 'queued' AND provider <> 'local' AND (scheduled_at IS NULL OR scheduled_at <= ?)
                 ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
                 """,
                 (iso(now()),),
             ).fetchone()
         else:
             task = conn.execute(
-                "SELECT * FROM tasks WHERE status = 'queued' AND (scheduled_at IS NULL OR scheduled_at <= ?) ORDER BY id LIMIT 1",
+                "SELECT * FROM tasks WHERE status = 'queued' AND provider <> 'local' AND (scheduled_at IS NULL OR scheduled_at <= ?) ORDER BY id LIMIT 1",
                 (iso(now()),),
             ).fetchone()
         if not task:

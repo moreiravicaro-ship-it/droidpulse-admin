@@ -64,3 +64,19 @@ CPU/RAM/disco/KVM/binder/memfd/GPU no Linux, gera `.env` local com segredos
 aleatórios sem exibi-los e mantém painel/API em loopback por padrão. Para
 cliente externo acessar, use domínio/HTTPS ou túnel seguro; nunca exponha ADB
 5555. Configure Pix manual e suporte apenas no `.env` local/servidor.
+
+## Arquitetura escolhida: Lovable + nuvem + farm local
+
+- `droidpulse.com.br`/`www` no **Lovable**: só vitrine pública, sem login,
+  dados ou pagamento. Prompt, textos e DNS em [LOVABLE.md](LOVABLE.md).
+- `app.droidpulse.com.br` (portal), `admin.droidpulse.com.br` (painel) e
+  `api.droidpulse.com.br` (FastAPI + PostgreSQL) na **nuvem** (VPS/Render).
+  CORS somente para `https://app.droidpulse.com.br` (e admin, se separado);
+  `NEXT_PUBLIC_API_URL=https://api.droidpulse.com.br`.
+- **PC do operador (Ubuntu)**: agente outbound-only + redroid em
+  `local-farm/`, sem nenhuma porta publicada e sem ADB exposto. Guia em
+  [LOCAL-FARM.md](LOCAL-FARM.md). O worker da nuvem ignora tarefas
+  `provider=local`; só o agente pareado do nó atribuído as executa.
+- Variáveis do nó (opcionais): `DROIDPULSE_FARM_NODE_TOKEN_TTL_DAYS=90`,
+  `DROIDPULSE_FARM_PAIRING_TTL_MINUTES=15`,
+  `DROIDPULSE_FARM_TASK_LEASE_SECONDS=180`.

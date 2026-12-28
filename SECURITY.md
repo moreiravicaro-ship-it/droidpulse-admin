@@ -188,3 +188,24 @@ de produção sem snapshot e plano de retorno.
   não libere benefício sensível só por cadastro.
 - Farm/Android de terceiros pode ter regras próprias; uso indevido pode gerar
   bloqueio de contas. Mantenha uso aceitável e suporte preparados.
+
+## Site público, nuvem e farm local
+
+- **Lovable (`droidpulse.com.br`) é só vitrine**: sem login, cadastro, dados
+  pessoais, pagamento, segredos ou integração com banco/API. CTA sempre para
+  `https://app.droidpulse.com.br`. Ver [LOVABLE.md](LOVABLE.md).
+- **Dados e sistema ficam na nuvem** (`app/admin/api.droidpulse.com.br`), com
+  HTTPS, CORS restrito e PostgreSQL persistente antes de cobrar.
+- **Agente local outbound-only**: o PC do operador inicia HTTPS para a API;
+  nenhuma porta é publicada e o ADB (5555) só existe na rede interna do
+  Docker. Sem port-forward, sem túnel de entrada. Ver [LOCAL-FARM.md](LOCAL-FARM.md).
+- Pareamento por código de uso único (~15 min, guardado como HMAC), token do
+  nó mostrado uma vez, guardado como HMAC no servidor e em arquivo `0600` no
+  PC, com expiração (padrão 90 dias), revogação e rotação pelo admin.
+- Escopo por nó: só tarefas de aparelhos atribuídos (`farm_node_id` +
+  `local_slot`), licença ativa, lease com expiração e resultado aceito apenas
+  do nó que reivindicou. Allowlist de tipos de tarefa; nenhum shell/comando
+  arbitrário; alvo ADB derivado do slot, nunca de texto livre da nuvem.
+- Incidente no PC (roubo/vazamento): revogue o nó no admin imediatamente,
+  gere novo pareamento em hardware limpo e trate contas logadas nos Androids
+  como comprometidas até troca de senha/2FA pelo cliente.

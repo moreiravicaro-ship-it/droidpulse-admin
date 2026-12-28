@@ -70,3 +70,6 @@ id_rsa*
 .envrc
 *.db
 credentials*.json
+
+local-farm/.env
+local-farm/agent-state.json

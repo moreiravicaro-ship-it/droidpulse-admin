@@ -1,0 +1,78 @@
+# DroidPulse — servidor local da farm (PC do operador, Ubuntu).
+#
+# Arquitetura outbound-only:
+#   Lovable (droidpulse.com.br)      -> só vitrine pública
+#   Nuvem (app/admin/api.*)          -> portal, admin, banco, licenças, fila
+#   Este PC                          -> agente + Androids redroid
+# O agente INICIA a conexão HTTPS para a API. Nenhuma porta é publicada:
+# não há "ports:" em nenhum serviço e o ADB 5555 só existe na rede interna
+# do Compose. Os Androids têm saída para a internet via NAT do Docker
+# (necessário para TikTok/apps), mas nada de fora entra neles.
+#
+# Uso: cp .env.example .env && ./install.sh && ./pair.sh <código> && ./start.sh
+name: droidpulse-local-farm
+
+x-redroid: &redroid
+  image: redroid/redroid:13.0.0_64only-latest
+  privileged: true
+  command:
+    - androidboot.redroid_width=1080
+    - androidboot.redroid_height=1920
+    - androidboot.redroid_dpi=480
+    - androidboot.redroid_fps=30
+    # guest = renderização por software (RX 6600 não é usada pelo redroid
+    # por padrão; CPU é o gargalo). Não prometa GPU sem testar host mode.
+    - androidboot.redroid_gpu_mode=guest
+  deploy:
+    resources:
+      limits:
+        cpus: "${DROIDPULSE_SLOT_CPUS:-1.5}"
+        memory: ${DROIDPULSE_SLOT_MEMORY:-3G}
+  restart: unless-stopped
+  networks: [farm-net]
+  # Sem "ports": ADB nunca é exposto ao host nem à internet.
+
+services:
+  agent:
+    build: ./agent
+    environment:
+      DROIDPULSE_API_URL: ${DROIDPULSE_API_URL:-https://api.droidpulse.com.br}
+      DROIDPULSE_LOCAL_CAPACITY: ${DROIDPULSE_LOCAL_CAPACITY:-4}
+      DROIDPULSE_LOCAL_MAX_CONCURRENT: ${DROIDPULSE_LOCAL_MAX_CONCURRENT:-4}
+      DROIDPULSE_AGENT_POLL_SECONDS: ${DROIDPULSE_AGENT_POLL_SECONDS:-5}
+      DROIDPULSE_AGENT_HEARTBEAT_SECONDS: ${DROIDPULSE_AGENT_HEARTBEAT_SECONDS:-30}
+      DROIDPULSE_APK_HOST_ALLOWLIST: ${DROIDPULSE_APK_HOST_ALLOWLIST:-}
+      DROIDPULSE_AGENT_STATE: /data/agent-state.json
+    volumes:
+      - agent-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    restart: unless-stopped
+    networks: [farm-net]
+    depends_on: [redroid-1, redroid-2, redroid-3, redroid-4]
+
+  redroid-1:
+    <<: *redroid
+    volumes: [redroid-1-data:/data]
+  redroid-2:
+    <<: *redroid
+    volumes: [redroid-2-data:/data]
+  redroid-3:
+    <<: *redroid
+    volumes: [redroid-3-data:/data]
+  redroid-4:
+    <<: *redroid
+    volumes: [redroid-4-data:/data]
+
+networks:
+  farm-net:
+    driver: bridge
+    # Sem ipam/portas publicadas. Saída NAT para API/TikTok; entrada nenhuma.
+
+volumes:
+  agent-data:
+  redroid-1-data:
+  redroid-2-data:
+  redroid-3-data:
+  redroid-4-data:
