@@ -4,26 +4,22 @@ services:
     runtime: docker
     rootDir: backend
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: free
     healthCheckPath: /health
     envVars:
       - key: DROIDPULSE_ADMIN_TOKEN
         sync: false
       - key: DROIDPULSE_DB_PATH
-        value: /data/droidpulse.db
+        value: /tmp/droidpulse.db
       - key: DROIDPULSE_CORS_ORIGINS
         sync: false
-    disk:
-      name: droidpulse-data
-      mountPath: /data
-      sizeGB: 1
 
   - type: web
     name: droidpulse-admin
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerCommand: node server.js
-    plan: starter
+    plan: free
     envVars:
       - key: NEXT_PUBLIC_API_URL
         sync: false

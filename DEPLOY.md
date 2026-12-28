@@ -27,7 +27,7 @@ Como `NEXT_PUBLIC_API_URL` é incorporada ao build do Next.js, altere a variáve
 
 O arquivo `render.yaml` prepara dois serviços Docker:
 
-- `droidpulse-api`, com disco persistente em `/data` para o SQLite.
+- `droidpulse-api`, no plano gratuito, sem disco persistente; o SQLite fica temporário em `/tmp` e pode ser apagado em reinícios/deploys.
 - `droidpulse-admin`, com o painel Next.js.
 
 Depois de enviar o repositório ao GitHub, crie um Blueprint no Render apontando para este repositório e preencha as variáveis marcadas como `sync: false`:
