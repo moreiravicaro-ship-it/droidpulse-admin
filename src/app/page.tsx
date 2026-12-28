@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
 import { Dashboard } from '@/components/dashboard';
 import { LoginForm } from '@/components/auth/login-form';
 import { useAuth } from '@/lib/auth';
@@ -10,9 +10,12 @@ export default function HomePage() {
 
   if (isLoading && !isAuthenticated) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-dark-900">
-        <div className="animate-spin rounded-full h-12 w-12 border-4 border-primary-500 border-t-transparent"></div>
-      </div>
+      <main className="dp-shell flex items-center justify-center px-4" aria-busy="true">
+        <div role="status" aria-live="polite" className="flex flex-col items-center gap-3 text-center">
+          <Loader2 aria-hidden="true" className="h-10 w-10 animate-spin text-primary-400" />
+          <p className="text-sm text-dark-300">Carregando o painel da farm…</p>
+        </div>
+      </main>
     );
   }
 

@@ -6,9 +6,9 @@ import { Providers } from './providers';
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 
 export const metadata: Metadata = {
-  title: 'DroidPulse Cloud - Admin Panel',
-  description: 'Painel administrativo da infraestrutura Android em nuvem',
-  keywords: ['android', 'cloud', 'saas', 'mobile-qa', 'device-farm'],
+  title: 'DroidPulse — Farm Android',
+  description: 'Painel da farm Android em casa e portal do cliente: aparelhos, licenças, tarefas e status do provedor.',
+  keywords: ['android', 'device-farm', 'redroid', 'vmos', 'tiktok'],
 };
 
 export default function RootLayout({

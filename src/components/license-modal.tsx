@@ -1,7 +1,8 @@
 'use client';
 
-import { useState } from 'react';
-import { X, Users, Smartphone, Calendar, MapPin, Loader2, CheckCircle, AlertCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { X, Users, Smartphone, MapPin, Loader2, CheckCircle, AlertCircle, Gauge } from 'lucide-react';
+import { FARM_CAPACITY } from './farm-status';
 import { useAuth } from '@/lib/auth';
 
 interface LicenseModalProps {
@@ -64,6 +65,14 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
     }
   };
 
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !isSubmitting) onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isSubmitting, onClose]);
+
   const handleCityChange = (cityValue: string) => {
     const city = cities.find(c => c.value === cityValue);
     if (city) {
@@ -82,13 +91,13 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
 
   if (success && createdLicense) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80">
-        <div className="bg-dark-800 rounded-2xl border border-dark-700 w-full max-w-md overflow-hidden animate-slide-up">
-          <div className="p-8 text-center">
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+        <div role="dialog" aria-modal="true" aria-labelledby="license-created-title" className="dp-card w-full max-w-md overflow-hidden animate-slide-up">
+          <div className="p-8 text-center" role="status" aria-live="polite">
             <div className="mx-auto mb-6 w-16 h-16 bg-green-500/20 rounded-full flex items-center justify-center">
               <CheckCircle className="h-8 w-8 text-green-400" />
             </div>
-            <h2 className="text-2xl font-bold text-white mb-2">Licença Criada!</h2>
+            <h2 id="license-created-title" className="text-2xl font-bold text-white mb-2">Licença criada!</h2>
             <p className="text-dark-400 mb-6">A licença foi provisionada com sucesso.</p>
 
             <div className="bg-dark-700/50 rounded-xl p-4 mb-6 text-left">
@@ -114,7 +123,7 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
 
             <button
               onClick={onClose}
-              className="w-full px-6 py-3 bg-primary-600 hover:bg-primary-700 rounded-lg font-medium transition-colors"
+              className="dp-btn-primary w-full py-3"
             >
               Fechar
             </button>
@@ -125,14 +134,17 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80">
-      <div className="bg-dark-800 rounded-2xl border border-dark-700 w-full max-w-lg max-h-[90vh] overflow-y-auto animate-slide-up">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
+      <div role="dialog" aria-modal="true" aria-labelledby="license-modal-title" className="dp-card max-h-[92vh] w-full max-w-lg animate-slide-up overflow-y-auto rounded-b-none sm:rounded-b-2xl">
         <div className="p-6 border-b border-dark-700 flex items-center justify-between">
-          <h2 className="text-xl font-bold text-white">Nova Licença</h2>
+          <h2 id="license-modal-title" className="text-xl font-bold text-white">Nova licença</h2>
           <button
+            type="button"
             onClick={onClose}
             disabled={isSubmitting}
-            className="p-2 rounded-lg hover:bg-dark-700 text-dark-400 hover:text-white transition-colors"
+            autoFocus
+            aria-label="Fechar criação de licença"
+            className="rounded-lg p-2 text-dark-300 transition-colors hover:bg-dark-700 hover:text-white"
           >
             <X className="h-5 w-5" />
           </button>
@@ -140,7 +152,7 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
 
         <form onSubmit={handleSubmit} className="p-6 space-y-6">
           {error && (
-            <div className="flex items-center gap-2 p-3 bg-red-500/20 border border-red-500/30 rounded-lg text-red-400 text-sm">
+            <div role="alert" className="dp-alert-error">
               <AlertCircle className="h-4 w-4 flex-shrink-0" />
               {error}
             </div>
@@ -148,12 +160,14 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
 
           {/* Plan Selection */}
           <div>
-            <label className="block text-sm font-medium text-dark-300 mb-3">Plano</label>
-            <div className="grid grid-cols-3 gap-3">
+            <p id="license-plan-label" className="mb-3 block text-sm font-medium text-dark-200">Plano</p>
+            <div role="group" aria-labelledby="license-plan-label" className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-3">
               {plans.map(plan => (
                 <button
                   key={plan.devices}
                   type="button"
+                  aria-pressed={formData.max_devices === plan.devices}
+                  aria-label={`Plano ${plan.name}: ${plan.devices} dispositivos, R$ ${plan.price} por mês`}
                   onClick={() => handlePlanSelect(plan.devices)}
                   className={`p-4 rounded-xl border-2 transition-all ${
                     formData.max_devices === plan.devices
@@ -175,32 +189,43 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
             </div>
           </div>
 
+          {formData.max_devices > Number(FARM_CAPACITY.light) && (
+            <div className="dp-alert-warning">
+              <Gauge aria-hidden="true" className="h-5 w-5 flex-shrink-0" />
+              <p>
+                Este plano tem {formData.max_devices} aparelhos, acima da capacidade{' '}
+                <strong>estimada</strong> da farm atual ({FARM_CAPACITY.tiktok} TikTok simultâneos ou até{' '}
+                {FARM_CAPACITY.light} apps leves). Os aparelhos extras tendem a ficar em fila até a farm crescer.
+              </p>
+            </div>
+          )}
+
           {/* Email */}
           <div>
-            <label htmlFor="email" className="block text-sm font-medium text-dark-300 mb-2">
+            <label htmlFor="license-email" className="dp-label">
               Email do Cliente <span className="text-red-400">*</span>
             </label>
             <input
-              id="email"
+              id="license-email"
               type="email"
               required
               value={formData.client_email}
               onChange={(e) => setFormData(prev => ({ ...prev, client_email: e.target.value }))}
               placeholder="cliente@exemplo.com"
-              className="w-full px-4 py-3 bg-dark-700 border border-dark-600 rounded-lg text-white placeholder-dark-400 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+              className="dp-input"
             />
           </div>
 
           {/* Validity */}
           <div>
-            <label htmlFor="days" className="block text-sm font-medium text-dark-300 mb-2">
+            <label htmlFor="license-days" className="dp-label">
               Validade (dias) <span className="text-red-400">*</span>
             </label>
             <select
-              id="days"
+              id="license-days"
               value={formData.days_valid}
               onChange={(e) => setFormData(prev => ({ ...prev, days_valid: parseInt(e.target.value) }))}
-              className="w-full px-4 py-3 bg-dark-700 border border-dark-600 rounded-lg text-white focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+              className="dp-input"
             >
               <option value={30}>30 dias (1 mês)</option>
               <option value={60}>60 dias (2 meses)</option>
@@ -212,15 +237,15 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
 
           {/* City */}
           <div>
-            <label htmlFor="city" className="block text-sm font-medium text-dark-300 mb-2">
+            <label htmlFor="license-city" className="dp-label">
               Cidade Alvo <span className="text-red-400">*</span>
             </label>
             <div className="relative">
               <select
-                id="city"
+                id="license-city"
                 value={formData.city_target}
                 onChange={(e) => handleCityChange(e.target.value)}
-                className="w-full px-4 py-3 bg-dark-700 border border-dark-600 rounded-lg text-white focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500 appearance-none pr-10"
+                className="dp-input appearance-none pr-10"
               >
                 {cities.map(city => (
                   <option key={city.value} value={city.value}>{city.label}</option>
@@ -233,21 +258,23 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
           {/* Coordinates (read-only) */}
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-sm font-medium text-dark-300 mb-2">Latitude</label>
+              <label htmlFor="license-lat" className="dp-label">Latitude</label>
               <input
+                id="license-lat"
                 type="text"
                 value={formData.base_lat.toFixed(6)}
                 readOnly
-                className="w-full px-4 py-3 bg-dark-700 border border-dark-600 rounded-lg text-dark-400"
+                className="dp-input text-dark-400"
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-dark-300 mb-2">Longitude</label>
+              <label htmlFor="license-lon" className="dp-label">Longitude</label>
               <input
+                id="license-lon"
                 type="text"
                 value={formData.base_lon.toFixed(6)}
                 readOnly
-                className="w-full px-4 py-3 bg-dark-700 border border-dark-600 rounded-lg text-dark-400"
+                className="dp-input text-dark-400"
               />
             </div>
           </div>
@@ -257,7 +284,7 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
             <button
               type="submit"
               disabled={isSubmitting || !formData.client_email}
-              className="w-full px-6 py-3 bg-primary-600 hover:bg-primary-700 disabled:bg-dark-600 disabled:cursor-not-allowed rounded-lg font-medium transition-colors flex items-center justify-center gap-2"
+              className="dp-btn-primary w-full py-3"
             >
               {isSubmitting ? (
                 <>

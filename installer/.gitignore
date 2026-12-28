@@ -1,0 +1,4 @@
+# Artefatos de build do instalador (gerados localmente, nunca commitados)
+dist/
+payload/
+*.exe

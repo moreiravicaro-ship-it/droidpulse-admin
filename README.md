@@ -139,3 +139,11 @@ provedores: `simulated` (sem custo), `vmos` (Android alugado) e `redroid`
 (self-hosted via ADB). Leia [FARM.md](FARM.md) antes de vender: VPS barato
 roda painel/API/banco/worker, mas a farm real exige VMOS ou servidor
 dedicado/VDS adequado para redroid.
+
+## Instalação em casa e portal comercial
+
+- Instaladores Windows/Linux, diagnóstico e passo a passo: [installer/README.md](installer/README.md).
+- Página pública de planos: `/planos` (Starter R$ 129/2, Pro R$ 299/5, Agency R$ 799/15).
+- Portal do cliente: `/cliente`; painel admin: `/`. Ambos usam o mesmo backend/banco: pedidos, pagamentos informados, tarefas e suporte do cliente aparecem no admin; aprovação, renovação, suspensão, aparelhos, proxy e status do admin refletem no cliente.
+- Pagamento é **Pix manual**: configure `PIX_KEY`, `PIX_RECIPIENT_NAME`, `PIX_CITY` e `PIX_INSTRUCTIONS` somente no `.env` do servidor. Sem chave configurada, o portal orienta falar com suporte e não inventa chave. Não há gateway, webhook ou confirmação automática.
+- No PC Ryzen 5 2600X/RX 6600/32 GB/Windows 11, a estimativa é 3–4 Androids com TikTok simultâneos e até 5 em tarefas leves. Redroid nativo no Windows não é prometido; farm real exige Ubuntu/WSL2 compatível ou dual boot e validação de 1 aparelho.

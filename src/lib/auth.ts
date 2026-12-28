@@ -29,6 +29,16 @@ export interface Device {
   total_data_mb: number;
   total_gps_updates: number;
   last_heartbeat?: string;
+  provider?: string;
+  provider_status?: string;
+  proxy_status?: string;
+  simulated?: boolean;
+  external_device_id?: string;
+  proxy_protocol?: string;
+  proxy_host?: string;
+  proxy_port?: number;
+  proxy_username?: string;
+  license_id?: number;
 }
 
 export interface Shift {
@@ -53,6 +63,9 @@ export interface AdminStats {
   active_shifts: number;
   revenue_estimate_monthly: number;
   proxy_usage_gb: number;
+  total_customers?: number;
+  queued_tasks?: number;
+  provider_mode?: string;
 }
 
 interface AuthState {

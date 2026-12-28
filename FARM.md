@@ -191,3 +191,17 @@ Local/testes continuam em SQLite. Produção usa PostgreSQL via `DATABASE_URL`
 - [ ] Custo por aparelho + proxy + taxas abaixo do preço do plano.
 - [ ] Termos claros: automação pode violar regras de apps; sem garantia de
       conta, alcance ou resultado.
+
+## Portal comercial interligado
+
+Cliente e admin compartilham FastAPI e banco. O cliente escolhe plano em
+`/planos`, cadastra-se em `/cliente`, cria pedido, recebe instruções de Pix
+manual configuradas por ambiente, informa o pagamento e abre suporte. O admin
+vê cadastro, pedido, comprovante textual, tarefas e tickets; aprova/ativa,
+renova, suspende/reativa e edita aparelho/provedor/proxy/status. O cliente
+reflete essas mudanças por atualização automática. Suspensão bloqueia novas
+tarefas/início de aparelho.
+
+Pix automático não está incluído: falta conta/credenciais em PSP/gateway,
+cobrança dinâmica, webhook assinado, idempotência por txid, conciliação,
+expiração e reembolso. Até lá, conferência e aprovação são manuais.

@@ -1,132 +1,113 @@
 'use client';
 
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
-import { TrendingUp, DollarSign } from 'lucide-react';
+import { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { DollarSign, TrendingUp } from 'lucide-react';
+import { EmptyState } from './farm-status';
+import type { AdminStats } from '@/lib/auth';
 
 interface RevenueChartProps {
-  stats?: any;
+  stats?: AdminStats | null;
+  isLoading?: boolean;
 }
 
-export function RevenueChart({ stats }: RevenueChartProps) {
-  const currentRevenue = stats?.revenue_estimate_monthly || 0;
-  const monthlyData = [{ month: 'Atual', revenue: currentRevenue, target: currentRevenue }];
+export function RevenueChart({ stats, isLoading }: RevenueChartProps) {
+  const currentRevenue = stats?.revenue_estimate_monthly ?? 0;
+  // Só existe a estimativa atual vinda do backend — sem série histórica,
+  // o gráfico mostra um único ponto rotulado, sem inventar meses anteriores.
+  const monthlyData = [{ month: 'Atual', revenue: currentRevenue }];
 
   return (
-    <div className="bg-dark-800 rounded-xl border border-dark-700 p-6 h-full">
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-3">
-          <div className="p-2 bg-yellow-500/20 rounded-lg">
-            <DollarSign className="h-5 w-5 text-yellow-400" />
-          </div>
+    <section aria-labelledby="revenue-title" className="dp-card flex h-full flex-col p-5 sm:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <span className="rounded-xl bg-yellow-500/15 p-2.5 text-yellow-300">
+            <DollarSign aria-hidden="true" className="h-5 w-5" />
+          </span>
           <div>
-            <h3 className="font-semibold text-white">Receita Mensal Estimada</h3>
-            <p className="text-sm text-dark-400">Projeção baseada em licenças ativas</p>
+            <h2 id="revenue-title" className="font-semibold text-white">
+              Receita mensal estimada
+            </h2>
+            <p className="text-sm text-dark-400">Projeção pelas licenças ativas (sem histórico mensal ainda)</p>
           </div>
         </div>
-        <div className="text-right">
-          <p className="text-2xl font-bold text-yellow-400">
-            R$ {stats?.revenue_estimate_monthly?.toLocaleString('pt-BR') || '0'}
-          </p>
-          <p className="text-xs text-dark-400">/mês</p>
-        </div>
+        <p className="text-right">
+          <span className="block text-2xl font-bold text-yellow-300">
+            R$ {currentRevenue.toLocaleString('pt-BR')}
+          </span>
+          <span className="text-xs text-dark-400">por mês (estimativa)</span>
+        </p>
       </div>
 
-      <div className="h-64">
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={monthlyData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
-            <defs>
-              <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#fbbf24" stopOpacity={0.4} />
-                <stop offset="95%" stopColor="#fbbf24" stopOpacity={0} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid strokeDasharray="3 3" stroke="#374151" vertical={false} />
-            <XAxis
-              dataKey="month"
-              tick={{ fill: '#94a3b8', fontSize: 11 }}
-              axisLine={{ stroke: '#374151' }}
-              tickLine={false}
-            />
-            <YAxis
-              tick={{ fill: '#94a3b8', fontSize: 11 }}
-              axisLine={false}
-              tickLine={false}
-              tickFormatter={(value) => `R$ ${(value / 1000).toFixed(0)}k`}
-            />
-            <Tooltip
-              contentStyle={{
-                backgroundColor: '#1e293b',
-                border: '1px solid #374151',
-                borderRadius: '8px',
-                color: '#f8fafc',
-              }}
-              formatter={(value: number) => [`R$ ${value.toLocaleString('pt-BR')}`, 'Receita']}
-              labelFormatter={(month) => `${month}`}
-            />
-            <Area
-              type="monotone"
-              dataKey="revenue"
-              stroke="#fbbf24"
-              strokeWidth={2}
-              fillOpacity={1}
-              fill="url(#colorRevenue)"
-            />
-            <Line
-              type="monotone"
-              dataKey="target"
-              stroke="#6366f1"
-              strokeWidth={2}
-              strokeDasharray="5 5"
-              dot={false}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
-
-      {/* Legend */}
-      <div className="flex items-center justify-center gap-6 mt-4 pt-4 border-t border-dark-700">
-        <div className="flex items-center gap-2 text-sm text-dark-400">
-          <div className="w-6 h-1 bg-yellow-400 rounded" />
-          <span>Receita Real</span>
+      {!stats ? (
+        <div role="status" aria-live="polite">
+          <EmptyState
+            icon={TrendingUp}
+            title={isLoading ? 'Carregando estimativa…' : 'Estimativa indisponível'}
+            description={
+              isLoading
+                ? 'Buscando os números da farm no servidor.'
+                : 'Não foi possível carregar as estatísticas. Use “Atualizar” no topo do painel.'
+            }
+          />
         </div>
-        <div className="flex items-center gap-2 text-sm text-dark-400">
-          <div className="w-6 h-1 border-t-2 border-dashed border-indigo-400" />
-          <span>Meta Mensal</span>
-        </div>
-      </div>
+      ) : currentRevenue === 0 ? (
+        <EmptyState
+          icon={TrendingUp}
+          title="Nenhuma receita estimada ainda"
+          description="Quando houver licenças ativas, a projeção mensal aparece aqui."
+        />
+      ) : (
+        <>
+          <div className="mt-4 h-52" role="img" aria-label={`Gráfico da receita mensal estimada atual: R$ ${currentRevenue.toLocaleString('pt-BR')}`}>
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={monthlyData} margin={{ top: 10, right: 10, left: 0, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="colorRevenue" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#fbbf24" stopOpacity={0.4} />
+                    <stop offset="95%" stopColor="#fbbf24" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#334155" vertical={false} />
+                <XAxis dataKey="month" tick={{ fill: '#94a3b8', fontSize: 11 }} axisLine={{ stroke: '#334155' }} tickLine={false} />
+                <YAxis
+                  tick={{ fill: '#94a3b8', fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(value: number) => `R$ ${(value / 1000).toFixed(0)}k`}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#1e293b',
+                    border: '1px solid #334155',
+                    borderRadius: '8px',
+                    color: '#f8fafc',
+                  }}
+                  formatter={(value: number) => [`R$ ${value.toLocaleString('pt-BR')}`, 'Estimativa atual']}
+                />
+                <Area type="monotone" dataKey="revenue" stroke="#fbbf24" strokeWidth={2} fillOpacity={1} fill="url(#colorRevenue)" />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
 
-      {/* Summary cards */}
-      <div className="grid grid-cols-3 gap-4 mt-6">
-        <SummaryCard
-          label="Mês Atual"
-          value={`R$ ${monthlyData[monthlyData.length - 1]?.revenue?.toLocaleString('pt-BR') || '0'}`}
-          trend="estimativa atual"
-          trendColor="text-green-400"
-        />
-        <SummaryCard
-          label="Média Diária"
-          value={`R$ ${Math.round((monthlyData[monthlyData.length - 1]?.revenue || 0) / 30).toLocaleString('pt-BR')}`}
-          trend="estimativa atual"
-          trendColor="text-green-400"
-        />
-        <SummaryCard
-          label="Projeção Anual"
-          value={`R$ ${((monthlyData[monthlyData.length - 1]?.revenue || 0) * 12).toLocaleString('pt-BR')}`}
-          trend="estimativa atual"
-          trendColor="text-green-400"
-        />
-      </div>
-    </div>
+          <dl className="mt-5 grid grid-cols-1 gap-3 border-t border-white/10 pt-5 min-[420px]:grid-cols-3">
+            <SummaryCard label="Mês atual" value={`R$ ${currentRevenue.toLocaleString('pt-BR')}`} />
+            <SummaryCard label="Média diária" value={`R$ ${Math.round(currentRevenue / 30).toLocaleString('pt-BR')}`} />
+            <SummaryCard label="Projeção anual" value={`R$ ${(currentRevenue * 12).toLocaleString('pt-BR')}`} />
+          </dl>
+          <p className="mt-3 text-xs text-dark-400">Valores estimados a partir das licenças ativas; não são faturamento confirmado.</p>
+        </>
+      )}
+    </section>
   );
 }
 
-function SummaryCard({ label, value, trend, trendColor }: { label: string; value: string; trend: string; trendColor: string }) {
+function SummaryCard({ label, value }: { label: string; value: string }) {
   return (
-    <div className="bg-dark-700/50 rounded-lg p-4 border border-dark-600">
-      <p className="text-xs text-dark-400 uppercase tracking-wide">{label}</p>
-      <p className="text-lg font-bold text-white mt-1">{value}</p>
-      <p className={`text-xs mt-2 ${trendColor}`}>{trend}</p>
+    <div className="rounded-xl bg-dark-700/50 p-3.5 ring-1 ring-inset ring-white/5">
+      <dt className="text-xs font-medium uppercase tracking-wide text-dark-400">{label}</dt>
+      <dd className="mt-1 truncate text-base font-bold text-white" title={value}>
+        {value}
+      </dd>
     </div>
   );
 }
-

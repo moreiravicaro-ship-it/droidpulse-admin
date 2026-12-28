@@ -1,8 +1,23 @@
 'use client';
 
-import { useState } from 'react';
-import { Smartphone, Play, Pause, RotateCw, MapPin, Wifi, Trash2, Eye, MoreHorizontal, ChevronDown, ChevronUp, Search, AlertTriangle } from 'lucide-react';
-import { Device } from '@/lib/auth';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Smartphone,
+  Play,
+  Pause,
+  RotateCw,
+  MapPin,
+  Wifi,
+  Trash2,
+  Eye,
+  MoreHorizontal,
+  ChevronDown,
+  ChevronUp,
+  Search,
+  Server,
+} from 'lucide-react';
+import type { Device } from '@/lib/auth';
+import { EmptyState, StatusPill, providerLabel, statusLabel } from './farm-status';
 
 interface DevicesTableProps {
   devices: Device[];
@@ -14,6 +29,18 @@ interface DevicesTableProps {
   isLoading?: boolean;
 }
 
+const COLUMNS: { key: string; label: string; sortable?: boolean }[] = [
+  { key: 'instance_uid', label: 'Aparelho' },
+  { key: 'status', label: 'Status' },
+  { key: 'provider', label: 'Provedor' },
+  { key: 'city_target', label: 'Cidade' },
+  { key: 'current_proxy_city', label: 'Proxy' },
+  { key: 'total_shift_hours', label: 'Horas de turno' },
+  { key: 'total_data_mb', label: 'Dados (MB)' },
+  { key: 'last_heartbeat', label: 'Último sinal' },
+  { key: 'actions', label: 'Ações', sortable: false },
+];
+
 export function DevicesTable({
   devices,
   onStartShift,
@@ -23,141 +50,214 @@ export function DevicesTable({
   onDeleteDevice,
   isLoading,
 }: DevicesTableProps) {
-  const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' }>({ key: 'created_at', direction: 'desc' });
+  const [sortConfig, setSortConfig] = useState<{ key: string; direction: 'asc' | 'desc' }>({
+    key: 'instance_uid',
+    direction: 'asc',
+  });
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
-  const [expandedRow, setExpandedRow] = useState<number | null>(null);
 
-  const handleSort = (key: string) => setSortConfig((current) => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }));
+  const handleSort = (key: string) =>
+    setSortConfig((current) => ({
+      key,
+      direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc',
+    }));
 
-  const sortedDevices = [...devices].sort((a, b) => {
-    const aVal = a[sortConfig.key as keyof Device];
-    const bVal = b[sortConfig.key as keyof Device];
-    if ((aVal ?? '') < (bVal ?? '')) return sortConfig.direction === 'asc' ? -1 : 1;
-    if ((aVal ?? '') > (bVal ?? '')) return sortConfig.direction === 'asc' ? 1 : -1;
-    return 0;
-  });
-
-  const filteredDevices = sortedDevices.filter(device => {
-    const matchesStatus = filterStatus === 'all' || device.status === filterStatus;
-    const matchesSearch = device.instance_uid.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      device.city_target.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesStatus && matchesSearch;
-  });
+  const filteredDevices = [...devices]
+    .sort((a, b) => {
+      const aVal = a[sortConfig.key as keyof Device] ?? '';
+      const bVal = b[sortConfig.key as keyof Device] ?? '';
+      if (aVal < bVal) return sortConfig.direction === 'asc' ? -1 : 1;
+      if (aVal > bVal) return sortConfig.direction === 'asc' ? 1 : -1;
+      return 0;
+    })
+    .filter((device) => {
+      const matchesStatus = filterStatus === 'all' || device.status === filterStatus;
+      const query = searchQuery.trim().toLowerCase();
+      const matchesSearch =
+        !query ||
+        device.instance_uid.toLowerCase().includes(query) ||
+        device.city_target.toLowerCase().includes(query) ||
+        (device.provider ?? '').toLowerCase().includes(query);
+      return matchesStatus && matchesSearch;
+    });
 
   const statuses = ['all', 'running', 'paused', 'stopped', 'starting', 'stopping', 'error', 'creating'];
+  const hasFilters = filterStatus !== 'all' || searchQuery.trim() !== '';
 
-  if (isLoading) {
-    return <TableSkeleton />;
+  if (isLoading && devices.length === 0) {
+    return (
+      <section aria-label="Aparelhos" className="dp-card" aria-busy="true">
+        <p role="status" aria-live="polite" className="sr-only">
+          Carregando aparelhos…
+        </p>
+        <div aria-hidden="true" className="space-y-3 p-5">
+          {[...Array(4)].map((_, i) => (
+            <div key={i} className="h-14 animate-pulse rounded-xl bg-dark-700/70" />
+          ))}
+        </div>
+      </section>
+    );
   }
 
   return (
-    <div className="bg-dark-800 rounded-xl border border-dark-700 overflow-hidden">
-      {/* Toolbar */}
-      <div className="p-4 border-b border-dark-700 flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
-        <div className="flex flex-col sm:flex-row gap-3 w-full sm:w-auto">
-          <div className="relative">
-            <input
-              type="text"
-              placeholder="Buscar por UID ou cidade..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full sm:w-64 px-4 py-2 bg-dark-700 border border-dark-600 rounded-lg text-white placeholder-dark-400 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-            />
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 text-dark-400 h-4 w-4" />
-          </div>
-          <select
-            value={filterStatus}
-            onChange={(e) => setFilterStatus(e.target.value)}
-            className="px-4 py-2 bg-dark-700 border border-dark-600 rounded-lg text-white focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
-          >
-            {statuses.map(s => (
-              <option key={s} value={s}>{s === 'all' ? 'Todos os status' : s.charAt(0).toUpperCase() + s.slice(1)}</option>
-            ))}
-          </select>
+    <section aria-labelledby="devices-title" className="dp-card overflow-hidden">
+      <div className="flex flex-col gap-4 border-b border-white/10 p-4 sm:p-5 lg:flex-row lg:items-end lg:justify-between">
+        <div>
+          <h2 id="devices-title" className="text-lg font-semibold text-white">
+            Aparelhos da farm
+          </h2>
+          <p className="mt-0.5 text-sm text-dark-400" aria-live="polite">
+            {filteredDevices.length} de {devices.length} aparelho(s)
+            {hasFilters ? ' com os filtros atuais' : ''}
+          </p>
         </div>
-        <div className="text-sm text-dark-400">
-          {filteredDevices.length} de {devices.length} dispositivos
+        <div className="flex flex-col gap-3 sm:flex-row">
+          <div>
+            <label htmlFor="device-search" className="dp-label">
+              Buscar
+            </label>
+            <div className="relative">
+              <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-dark-400" />
+              <input
+                id="device-search"
+                type="search"
+                placeholder="UID, cidade ou provedor…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="dp-input pl-9 sm:w-64"
+              />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="device-status-filter" className="dp-label">
+              Status
+            </label>
+            <select
+              id="device-status-filter"
+              value={filterStatus}
+              onChange={(e) => setFilterStatus(e.target.value)}
+              className="dp-input sm:w-48"
+            >
+              {statuses.map((s) => (
+                <option key={s} value={s}>
+                  {s === 'all' ? 'Todos os status' : statusLabel(s)}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
 
-      {/* Table */}
-      <div className="overflow-x-auto">
-        <table className="w-full" role="table">
-          <thead>
-            <tr className="bg-dark-700/50 border-b border-dark-700">
-              {[
-                { key: 'instance_uid', label: 'Dispositivo' },
-                { key: 'city_target', label: 'Cidade' },
-                { key: 'status', label: 'Status' },
-                { key: 'adb_port', label: 'Porta ADB' },
-                { key: 'current_proxy_city', label: 'Proxy' },
-                { key: 'total_shift_hours', label: 'Horas Turno' },
-                { key: 'total_data_mb', label: 'Dados (MB)' },
-                { key: 'total_gps_updates', label: 'GPS Updates' },
-                { key: 'last_heartbeat', label: 'Último Heartbeat' },
-                { key: 'actions', label: 'Ações', sortable: false },
-              ].map((col) => (
-                <th
-                  key={col.key}
-                  className={`px-4 py-3 text-left text-xs font-semibold text-dark-300 uppercase tracking-wider cursor-pointer hover:text-white ${col.sortable !== false ? 'select-none' : ''}`}
-                  onClick={() => col.sortable !== false && handleSort(col.key)}
-                >
-                  <div className="flex items-center gap-1">
-                    {col.label}
-                    {col.sortable !== false && sortConfig.key === col.key && (
-                      sortConfig.direction === 'asc' ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />
-                    )}
-                  </div>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-dark-700">
-            {filteredDevices.length === 0 ? (
-              <tr>
-                <td colSpan={10} className="px-4 py-12 text-center text-dark-400">
-                  {devices.length === 0 ? 'Nenhum dispositivo configurado' : 'Nenhum dispositivo encontrado com os filtros atuais'}
-                </td>
+      {devices.length === 0 ? (
+        <EmptyState
+          icon={Smartphone}
+          title="Nenhum aparelho cadastrado ainda"
+          description="Os aparelhos são criados junto com uma licença. Crie uma licença na aba Licenças para provisionar os primeiros aparelhos da farm."
+        />
+      ) : filteredDevices.length === 0 ? (
+        <EmptyState
+          icon={Search}
+          title="Nenhum aparelho com esses filtros"
+          description="Tente outro termo de busca ou limpe os filtros para ver todos os aparelhos."
+          action={
+            <button
+              type="button"
+              className="dp-btn-ghost"
+              onClick={() => {
+                setSearchQuery('');
+                setFilterStatus('all');
+              }}
+            >
+              Limpar filtros
+            </button>
+          }
+        />
+      ) : (
+        <div className="overflow-x-auto" role="region" aria-label="Tabela de aparelhos (role horizontalmente em telas pequenas)" tabIndex={0}>
+          <table className="w-full min-w-[880px] text-sm">
+            <caption className="sr-only">Aparelhos cadastrados, com status, provedor e ações</caption>
+            <thead>
+              <tr className="border-b border-white/10 bg-dark-700/40 text-left">
+                {COLUMNS.map((col) => {
+                  const sorted = sortConfig.key === col.key;
+                  return (
+                    <th
+                      key={col.key}
+                      scope="col"
+                      aria-sort={col.sortable === false ? undefined : sorted ? (sortConfig.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+                      className="px-4 py-3 text-xs font-semibold uppercase tracking-wider text-dark-300"
+                    >
+                      {col.sortable === false ? (
+                        col.label
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleSort(col.key)}
+                          className="inline-flex items-center gap-1 rounded uppercase tracking-wider transition-colors hover:text-white"
+                          aria-label={`Ordenar por ${col.label}`}
+                        >
+                          {col.label}
+                          {sorted &&
+                            (sortConfig.direction === 'asc' ? (
+                              <ChevronUp aria-hidden="true" className="h-4 w-4" />
+                            ) : (
+                              <ChevronDown aria-hidden="true" className="h-4 w-4" />
+                            ))}
+                        </button>
+                      )}
+                    </th>
+                  );
+                })}
               </tr>
-            ) : (
-              filteredDevices.map((device) => (
-                <tr
-                  key={device.id}
-                  className={`hover:bg-dark-700/50 transition-colors ${expandedRow === device.id ? 'bg-dark-700/30' : ''}`}
-                >
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {filteredDevices.map((device) => (
+                <tr key={device.id} className="transition-colors hover:bg-dark-700/40">
                   <td className="px-4 py-4">
                     <div className="flex items-center gap-3">
-                      <Smartphone className="h-5 w-5 text-dark-400" />
-                      <div>
-                        <p className="font-mono text-sm font-medium">{device.instance_uid}</p>
-                        <p className="text-xs text-dark-400">ID: {device.id}</p>
+                      <span className="rounded-lg bg-primary-500/10 p-2 text-primary-300">
+                        <Smartphone aria-hidden="true" className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="break-all font-mono text-sm font-medium text-white">{device.instance_uid}</p>
+                        <p className="text-xs text-dark-400">
+                          ID {device.id} · porta ADB {device.adb_port}
+                        </p>
                       </div>
                     </div>
                   </td>
                   <td className="px-4 py-4">
-                    <div className="flex items-center gap-2">
-                      <MapPin className="h-4 w-4 text-dark-400" />
-                      <span className="text-sm">{device.city_target}</span>
-                    </div>
+                    <StatusPill status={device.status} pulse={device.status === 'running'} />
                   </td>
                   <td className="px-4 py-4">
-                    <StatusBadge status={device.status} />
+                    <span className="inline-flex items-center gap-1.5 text-dark-200">
+                      <Server aria-hidden="true" className="h-4 w-4 text-dark-400" />
+                      {providerLabel(device.provider)}
+                    </span>
+                    <p className="mt-1 text-xs text-dark-400">
+                      Provisionamento: {statusLabel(device.provider_status)}
+                    </p>
                   </td>
-                  <td className="px-4 py-4 text-sm font-mono text-dark-300">{device.adb_port}</td>
                   <td className="px-4 py-4">
-                    <div className="flex items-center gap-2">
-                      <Wifi className="h-4 w-4 text-dark-400" />
-                      <span className="text-sm text-dark-300">{device.current_proxy_city || 'N/A'}</span>
-                      {device.current_proxy_ip && (
-                        <span className="text-xs text-dark-400 font-mono">{device.current_proxy_ip}</span>
-                      )}
-                    </div>
+                    <span className="inline-flex items-center gap-1.5 text-dark-200">
+                      <MapPin aria-hidden="true" className="h-4 w-4 text-dark-400" />
+                      {device.city_target}
+                    </span>
                   </td>
-                  <td className="px-4 py-4 text-sm text-dark-300">{device.total_shift_hours.toFixed(1)}h</td>
-                  <td className="px-4 py-4 text-sm text-dark-300">{device.total_data_mb.toFixed(1)}</td>
-                  <td className="px-4 py-4 text-sm text-dark-300">{device.total_gps_updates}</td>
-                  <td className="px-4 py-4 text-sm text-dark-400">
+                  <td className="px-4 py-4">
+                    <span className="inline-flex items-center gap-1.5 text-dark-200">
+                      <Wifi aria-hidden="true" className="h-4 w-4 text-dark-400" />
+                      {device.current_proxy_city || '—'}
+                    </span>
+                    <p className="mt-1 text-xs text-dark-400">
+                      {statusLabel(device.proxy_status)}
+                      {device.current_proxy_ip ? ` · ${device.current_proxy_ip}` : ''}
+                    </p>
+                  </td>
+                  <td className="px-4 py-4 text-dark-200">{(device.total_shift_hours ?? 0).toFixed(1)}h</td>
+                  <td className="px-4 py-4 text-dark-200">{(device.total_data_mb ?? 0).toFixed(1)}</td>
+                  <td className="px-4 py-4 text-dark-300">
                     {device.last_heartbeat ? formatRelativeTime(device.last_heartbeat) : 'Nunca'}
                   </td>
                   <td className="px-4 py-4">
@@ -171,41 +271,12 @@ export function DevicesTable({
                     />
                   </td>
                 </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Pagination */}
-      <div className="p-4 border-t border-dark-700 flex items-center justify-between">
-        <p className="text-sm text-dark-400">
-          Mostrando {filteredDevices.length} dispositivos
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function StatusBadge({ status }: { status: string }) {
-  const configs: Record<string, { label: string; className: string; icon: React.ComponentType<{ className?: string }> }> = {
-    running: { label: 'Rodando', className: 'bg-green-500/20 text-green-400', icon: Play },
-    paused: { label: 'Pausado', className: 'bg-yellow-500/20 text-yellow-400', icon: Pause },
-    stopped: { label: 'Parado', className: 'bg-dark-500 text-dark-300', icon: Smartphone },
-    starting: { label: 'Iniciando', className: 'bg-blue-500/20 text-blue-400', icon: RotateCw },
-    stopping: { label: 'Parando', className: 'bg-orange-500/20 text-orange-400', icon: RotateCw },
-    error: { label: 'Erro', className: 'bg-red-500/20 text-red-400', icon: AlertTriangle },
-    creating: { label: 'Criando', className: 'bg-purple-500/20 text-purple-400', icon: RotateCw },
-  };
-
-  const config = configs[status] || { label: status, className: 'bg-dark-500 text-dark-300', icon: Smartphone };
-  const Icon = config.icon;
-
-  return (
-    <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium ${config.className}`}>
-      <Icon className="h-3 w-3" />
-      {config.label}
-    </span>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -224,106 +295,125 @@ function DeviceActions({
   onViewDetails: (device: Device) => void;
   onDeleteDevice: (deviceId: number) => void;
 }) {
-  const [showDropdown, setShowDropdown] = useState(false);
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const isRunning = device.status === 'running' || device.status === 'paused';
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    const onClick = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onClick);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onClick);
+    };
+  }, [open]);
+
+  const itemClass =
+    'flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm transition-colors hover:bg-dark-700';
 
   return (
-    <div className="relative">
+    <div className="relative" ref={menuRef}>
       <button
-        onClick={() => setShowDropdown(!showDropdown)}
-        className="p-2 rounded-lg hover:bg-dark-700 text-dark-400 hover:text-white transition-colors"
-        aria-label="Mais ações"
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Ações do aparelho ${device.instance_uid}`}
+        className="rounded-lg p-2 text-dark-300 transition-colors hover:bg-dark-700 hover:text-white"
       >
-        <MoreHorizontal className="h-4 w-4" />
+        <MoreHorizontal aria-hidden="true" className="h-5 w-5" />
       </button>
 
-      {showDropdown && (
-        <>
-          <div className="fixed inset-0 z-10" onClick={() => setShowDropdown(false)} />
-          <div className="absolute right-0 top-full z-20 mt-1 w-44 bg-dark-800 rounded-lg border border-dark-700 shadow-lg py-1 animate-fade-in">
-            {device.status === 'running' || device.status === 'paused' ? (
-              <>
-                <button
-                  onClick={() => { onStopShift('manual'); setShowDropdown(false); }}
-                  className="w-full px-4 py-2 text-left text-sm text-red-400 hover:bg-dark-700 flex items-center gap-2"
-                >
-                  <Pause className="h-4 w-4" /> Parar Turno
-                </button>
-                <button
-                  onClick={() => { onRotateProxy(device.id); setShowDropdown(false); }}
-                  className="w-full px-4 py-2 text-left text-sm text-blue-400 hover:bg-dark-700 flex items-center gap-2"
-                >
-                  <RotateCw className="h-4 w-4" /> Rotacionar Proxy
-                </button>
-              </>
-            ) : (
+      {open && (
+        <div
+          role="menu"
+          aria-label={`Ações do aparelho ${device.instance_uid}`}
+          className="absolute right-0 top-full z-20 mt-1 w-56 animate-fade-in rounded-xl border border-white/10 bg-dark-800 py-1 shadow-2xl"
+        >
+          {isRunning ? (
+            <>
               <button
-                onClick={() => { onStartShift(8); setShowDropdown(false); }}
-                className="w-full px-4 py-2 text-left text-sm text-green-400 hover:bg-dark-700 flex items-center gap-2"
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onStopShift('manual');
+                  setOpen(false);
+                }}
+                className={`${itemClass} text-red-300`}
               >
-                <Play className="h-4 w-4" /> Iniciar Turno (8h)
+                <Pause aria-hidden="true" className="h-4 w-4" /> Parar turno
               </button>
-            )}
-            <hr className="my-1 border-dark-700" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onRotateProxy(device.id);
+                  setOpen(false);
+                }}
+                className={`${itemClass} text-blue-300`}
+              >
+                <RotateCw aria-hidden="true" className="h-4 w-4" /> Rotacionar proxy
+              </button>
+            </>
+          ) : (
             <button
-              onClick={() => { onViewDetails(device); setShowDropdown(false); }}
-              className="w-full px-4 py-2 text-left text-sm text-dark-300 hover:bg-dark-700 flex items-center gap-2"
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onStartShift(8);
+                setOpen(false);
+              }}
+              className={`${itemClass} text-green-300`}
             >
-              <Eye className="h-4 w-4" /> Ver Detalhes
+              <Play aria-hidden="true" className="h-4 w-4" /> Iniciar turno (8h)
             </button>
-            <button
-              onClick={() => { if (confirm('Excluir este dispositivo?')) onDeleteDevice(device.id); setShowDropdown(false); }}
-              className="w-full px-4 py-2 text-left text-sm text-red-400 hover:bg-dark-700 flex items-center gap-2"
-            >
-              <Trash2 className="h-4 w-4" /> Excluir
-            </button>
-          </div>
-        </>
+          )}
+          <hr className="my-1 border-white/10" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onViewDetails(device);
+              setOpen(false);
+            }}
+            className={`${itemClass} text-dark-100`}
+          >
+            <Eye aria-hidden="true" className="h-4 w-4" /> Ver detalhes
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              if (confirm(`Excluir o aparelho ${device.instance_uid}? Esta ação não pode ser desfeita.`)) {
+                onDeleteDevice(device.id);
+              }
+            }}
+            className={`${itemClass} text-red-300`}
+          >
+            <Trash2 aria-hidden="true" className="h-4 w-4" /> Excluir aparelho
+          </button>
+        </div>
       )}
     </div>
   );
 }
 
-
 function formatRelativeTime(isoString: string): string {
-  const date = new Date(isoString);
-  const now = new Date();
-  const diffMs = now.getTime() - date.getTime();
+  const diffMs = Date.now() - new Date(isoString).getTime();
+  if (Number.isNaN(diffMs)) return '—';
   const diffMins = Math.floor(diffMs / 60000);
   const diffHours = Math.floor(diffMs / 3600000);
   const diffDays = Math.floor(diffMs / 86400000);
-
   if (diffMins < 1) return 'Agora';
-  if (diffMins < 60) return `${diffMins}min`;
-  if (diffHours < 24) return `${diffHours}h`;
-  return `${diffDays}d`;
+  if (diffMins < 60) return `há ${diffMins} min`;
+  if (diffHours < 24) return `há ${diffHours}h`;
+  return `há ${diffDays}d`;
 }
-
-function TableSkeleton() {
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full">
-        <thead>
-          <tr className="bg-dark-700/50 border-b border-dark-700">
-            {[...Array(10)].map((_, i) => (
-              <th key={i} className="px-4 py-3">
-                <div className="h-4 bg-dark-600 rounded w-24 animate-pulse" />
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-dark-700">
-          {[...Array(5)].map((_, row) => (
-            <tr key={row}>
-              {[...Array(10)].map((_, col) => (
-                <td key={col} className="px-4 py-4">
-                  <div className="h-4 bg-dark-600 rounded w-20 animate-pulse" />
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-

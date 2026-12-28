@@ -1,0 +1,42 @@
+# DroidPulse — 1 aparelho redroid local (override, opt-in).
+#
+# Uso (a partir da raiz do app instalado):
+#   docker compose -f docker-compose.yml \
+#                  -f installer/linux/docker-compose.redroid.local.yml up -d
+# ou simplesmente:  droidpulse start --redroid
+#
+# Requisitos do host Linux: kernel com binder (binder_linux/binderfs) e
+# ashmem ou memfd, Docker com container privileged. Rode
+# `installer/linux/install.sh --check` para diagnosticar antes.
+#
+# SEGURANÇA: nenhuma porta é publicada. O ADB (5555) só existe dentro da
+# rede interna do Compose; o worker alcança o aparelho como "redroid-1:5555".
+# NUNCA adicione `ports: ["5555:5555"]` — quem acessa ADB controla o Android.
+#
+# Depois de subir: no .env, DROIDPULSE_PROVIDER=redroid, reinicie a stack e
+# vincule o aparelho do cliente com provider=redroid e
+# external_device_id=redroid-1:5555.
+services:
+  redroid-1:
+    image: redroid/redroid:13.0.0_64only-latest
+    privileged: true
+    command:
+      - androidboot.redroid_width=1080
+      - androidboot.redroid_height=1920
+      - androidboot.redroid_dpi=480
+      - androidboot.redroid_fps=30
+      # guest = renderização por software (funciona sem GPU, gasta CPU).
+      # Com GPU de host + Mesa compatível, avalie androidboot.redroid_gpu_mode=host.
+      - androidboot.redroid_gpu_mode=guest
+    volumes:
+      - redroid-1-data:/data
+    # Sem "ports": ADB só na rede interna do projeto Compose.
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 3G
+    restart: unless-stopped
+
+volumes:
+  redroid-1-data:

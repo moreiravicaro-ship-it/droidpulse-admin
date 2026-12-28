@@ -55,3 +55,12 @@ Caddy opcional com `--profile https`. Copie `.env.deploy.example` para `.env`,
 troque todos os placeholders e mantenha `DROIDPULSE_PROVIDER=simulated` até
 contratar/vincular aparelhos reais. Para VMOS/redroid, proxy, requisitos de
 host e validação de 1 aparelho/TikTok, siga [FARM.md](FARM.md).
+
+## Instalação em casa
+
+Use [installer/README.md](installer/README.md) para Windows 11 ou Ubuntu/Debian.
+O instalador diagnostica virtualização/WSL2/Docker no Windows e
+CPU/RAM/disco/KVM/binder/memfd/GPU no Linux, gera `.env` local com segredos
+aleatórios sem exibi-los e mantém painel/API em loopback por padrão. Para
+cliente externo acessar, use domínio/HTTPS ou túnel seguro; nunca exponha ADB
+5555. Configure Pix manual e suporte apenas no `.env` local/servidor.
