@@ -106,6 +106,7 @@ function apiError(error: any, fallback: string): string {
 
 const api = axios.create({
   baseURL: API_URL,
+  timeout: 30000,
   headers: { 'Content-Type': 'application/json' },
 });
 
@@ -139,7 +140,7 @@ export const useAuthStore = create<AuthState>()(
       error: null,
 
       login: async (email: string, password: string) => {
-        set({ isLoading: true, error: null });
+        set({ error: null });
         try {
           const response = await api.post('/auth/login', { email, password });
           const token = response.data.access_token;
