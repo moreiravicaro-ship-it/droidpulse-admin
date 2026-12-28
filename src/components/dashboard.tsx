@@ -10,22 +10,18 @@ import { RevenueChart } from './revenue-chart';
 import { LicenseModal } from './license-modal';
 
 export function Dashboard() {
-  const { isAuthenticated, logout, fetchStats, fetchDevices, fetchShifts, stats, devices, shifts, startShift, stopShift, isLoading } = useAuth();
+  const { isAuthenticated, logout, refreshAll, stats, devices, shifts, licenses, startShift, stopShift, rotateProxy, deleteDevice, isLoading, error } = useAuth();
   const [activeTab, setActiveTab] = useState<'overview' | 'devices' | 'shifts' | 'licenses'>('overview');
   const [showLicenseModal, setShowLicenseModal] = useState(false);
 
   useEffect(() => {
     if (isAuthenticated) {
-      fetchStats();
-      fetchDevices();
-      fetchShifts();
+      refreshAll();
     }
-  }, [isAuthenticated, fetchStats, fetchDevices, fetchShifts]);
+  }, [isAuthenticated, refreshAll]);
 
   const handleRefresh = () => {
-    fetchStats();
-    fetchDevices();
-    fetchShifts();
+    refreshAll();
   };
 
   if (!isAuthenticated) return null;
@@ -98,11 +94,17 @@ export function Dashboard() {
 
       {/* Content */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {error && (
+          <div className="mb-6 flex items-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+            <AlertTriangle className="h-5 w-5 flex-shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
         {activeTab === 'overview' && (
           <div id="overview-panel" role="tabpanel" aria-labelledby="overview-tab" className="animate-fade-in">
             <StatsCards stats={stats} />
             <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3 mt-6">
-              <RevenueChart />
+              <RevenueChart stats={stats} />
               <div className="md:col-span-2">
                 <DevicesSummary devices={devices} onStartShift={startShift} onStopShift={stopShift} />
               </div>
@@ -116,6 +118,9 @@ export function Dashboard() {
               devices={devices}
               onStartShift={startShift}
               onStopShift={stopShift}
+              onRotateProxy={rotateProxy}
+              onViewDetails={(device) => alert(`${device.instance_uid}\nCidade: ${device.city_target}\nStatus: ${device.status}\nProxy: ${device.current_proxy_ip || 'N/A'}`)}
+              onDeleteDevice={deleteDevice}
               isLoading={isLoading}
             />
           </div>
@@ -129,7 +134,7 @@ export function Dashboard() {
 
         {activeTab === 'licenses' && (
           <div id="licenses-panel" role="tabpanel" aria-labelledby="licenses-tab" className="animate-fade-in">
-            <LicensesView onCreateLicense={setShowLicenseModal} />
+            <LicensesView licenses={licenses} onCreateLicense={() => setShowLicenseModal(true)} />
           </div>
         )}
       </main>
@@ -146,35 +151,6 @@ export function Dashboard() {
 }
 
 // Sub-componentes
-function StatsCards({ stats }: { stats: any }) {
-  if (!stats) return <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4"><SkeletonCard /><SkeletonCard /><SkeletonCard /><SkeletonCard /></div>;
-
-  const cards = [
-    { label: 'Licenças Ativas', value: stats.active_licenses, icon: Users, color: 'text-blue-400', bg: 'bg-blue-500/10' },
-    { label: 'Dispositivos Rodando', value: stats.running_devices, icon: Smartphone, color: 'text-green-400', bg: 'bg-green-500/10' },
-    { label: 'Turnos Ativos', value: stats.active_shifts, icon: Play, color: 'text-purple-400', bg: 'bg-purple-500/10' },
-    { label: 'Receita/Mês', value: `R$ ${stats.revenue_estimate_monthly.toLocaleString('pt-BR')}`, icon: TrendingUp, color: 'text-yellow-400', bg: 'bg-yellow-500/10' },
-  ];
-
-  return (
-    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-      {cards.map((card, i) => (
-        <div key={i} className="bg-dark-800 rounded-xl p-6 border border-dark-700 hover:border-dark-600 transition-colors">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm text-dark-400">{card.label}</p>
-              <p className="text-2xl font-bold text-white mt-1">{card.value}</p>
-            </div>
-            <div className={`${card.bg} ${card.color} p-3 rounded-lg`}>
-              <card.icon className="h-6 w-6" />
-            </div>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function DevicesSummary({ devices, onStartShift, onStopShift }: { devices: any[], onStartShift: any, onStopShift: any }) {
   const running = devices.filter(d => d.status === 'running').length;
   const paused = devices.filter(d => d.status === 'paused').length;
@@ -219,7 +195,7 @@ function DevicesSummary({ devices, onStartShift, onStopShift }: { devices: any[]
   );
 }
 
-function LicensesView({ onCreateLicense }: { onCreateLicense: () => void }) {
+function LicensesView({ licenses, onCreateLicense }: { licenses: any[]; onCreateLicense: () => void }) {
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
@@ -228,10 +204,33 @@ function LicensesView({ onCreateLicense }: { onCreateLicense: () => void }) {
           <Users className="h-4 w-4 inline mr-2" /> Nova Licença
         </button>
       </div>
-      <div className="bg-dark-800 rounded-xl border border-dark-700 overflow-hidden">
-        <div className="p-8 text-center text-dark-400">
-          Lista de licenças será carregada aqui
-        </div>
+      <div className="bg-dark-800 rounded-xl border border-dark-700 overflow-x-auto">
+        {licenses.length === 0 ? (
+          <div className="p-8 text-center text-dark-400">Nenhuma licença encontrada no backend</div>
+        ) : (
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b border-dark-700 text-left text-dark-400">
+                <th className="px-4 py-3">Cliente</th>
+                <th className="px-4 py-3">Chave</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Dispositivos</th>
+                <th className="px-4 py-3">Expiração</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-dark-700">
+              {licenses.map((license) => (
+                <tr key={license.id} className="hover:bg-dark-700/50">
+                  <td className="px-4 py-3">{license.client_email}</td>
+                  <td className="px-4 py-3 font-mono text-dark-300">{license.license_key}</td>
+                  <td className="px-4 py-3">{license.status}</td>
+                  <td className="px-4 py-3">{license.active_devices_count ?? 0}/{license.max_devices}</td>
+                  <td className="px-4 py-3">{license.expires_at ? new Date(license.expires_at).toLocaleDateString('pt-BR') : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   );

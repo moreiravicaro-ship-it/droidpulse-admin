@@ -44,3 +44,10 @@ next-env.d.ts
 Thumbs.db
 ehthumbs.db
 Desktop.ini
+# DroidPulse backend
+backend/.venv/
+backend/__pycache__/
+backend/tests/__pycache__/
+backend/*.db
+backend/tests/*.db
+backend/.pytest_cache/

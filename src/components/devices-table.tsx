@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { Smartphone, Play, Pause, RotateCw, MapPin, Wifi, Trash2, Eye, MoreHorizontal, ChevronDown, ChevronUp } from 'lucide-react';
+import { Smartphone, Play, Pause, RotateCw, MapPin, Wifi, Trash2, Eye, MoreHorizontal, ChevronDown, ChevronUp, Search, AlertTriangle } from 'lucide-react';
 import { Device } from '@/lib/auth';
 
 interface DevicesTableProps {
@@ -28,11 +28,13 @@ export function DevicesTable({
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
 
+  const handleSort = (key: string) => setSortConfig((current) => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }));
+
   const sortedDevices = [...devices].sort((a, b) => {
     const aVal = a[sortConfig.key as keyof Device];
     const bVal = b[sortConfig.key as keyof Device];
-    if (aVal < bVal) return sortConfig.direction === 'asc' ? -1 : 1;
-    if (aVal > bVal) return sortConfig.direction === 'asc' ? 1 : -1;
+    if ((aVal ?? '') < (bVal ?? '')) return sortConfig.direction === 'asc' ? -1 : 1;
+    if ((aVal ?? '') > (bVal ?? '')) return sortConfig.direction === 'asc' ? 1 : -1;
     return 0;
   });
 
@@ -281,9 +283,6 @@ function DeviceActions({
   );
 }
 
-function handleSort(key: string) {
-  // Implementado no componente pai via useState
-}
 
 function formatRelativeTime(isoString: string): string {
   const date = new Date(isoString);
@@ -328,5 +327,3 @@ function TableSkeleton() {
   );
 }
 
-// Import icons
-import { Search, AlertTriangle, RotateCw, MapPin, Wifi, Trash2, Eye, MoreHorizontal, ChevronDown, ChevronUp, Play, Pause } from 'lucide-react';

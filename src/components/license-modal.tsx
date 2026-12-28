@@ -152,6 +152,7 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
             <div className="grid grid-cols-3 gap-3">
               {plans.map(plan => (
                 <button
+                  key={plan.devices}
                   type="button"
                   onClick={() => handlePlanSelect(plan.devices)}
                   className={`p-4 rounded-xl border-2 transition-all ${

@@ -1,6 +1,8 @@
 'use client';
 
-import { Play, Pause, StopCircle, Clock, RotateCw, MapPin, TrendingUp, ChevronDown, ChevronUp } from 'lucide-react';
+import { useState } from 'react';
+
+import { Play, Pause, StopCircle, Clock, RotateCw, MapPin, TrendingUp, ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react';
 import { Shift, Device } from '@/lib/auth';
 
 interface ShiftsTableProps {
@@ -14,13 +16,15 @@ export function ShiftsTable({ shifts, devices, isLoading }: ShiftsTableProps) {
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [expandedRow, setExpandedRow] = useState<number | null>(null);
 
+  const handleSort = (key: string) => setSortConfig((current) => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }));
+
   const deviceMap = new Map(devices.map(d => [d.id, d]));
 
   const sortedShifts = [...shifts].sort((a, b) => {
     const aVal = a[sortConfig.key as keyof Shift];
     const bVal = b[sortConfig.key as keyof Shift];
-    if (aVal < bVal) return sortConfig.direction === 'asc' ? -1 : 1;
-    if (aVal > bVal) return sortConfig.direction === 'asc' ? 1 : -1;
+    if ((aVal ?? '') < (bVal ?? '')) return sortConfig.direction === 'asc' ? -1 : 1;
+    if ((aVal ?? '') > (bVal ?? '')) return sortConfig.direction === 'asc' ? 1 : -1;
     return 0;
   });
 
@@ -171,9 +175,6 @@ function ShiftActions({ shift }: { shift: Shift }) {
   return <span className="text-xs text-dark-400">Finalizado</span>;
 }
 
-function handleSort(key: string) {
-  // Implementado no componente pai
-}
 
 function formatDateTime(isoString: string): string {
   const date = new Date(isoString);

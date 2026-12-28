@@ -59,6 +59,7 @@ interface AuthState {
   isAuthenticated: boolean;
   adminToken: string | null;
   license: License | null;
+  licenses: License[];
   devices: Device[];
   shifts: Shift[];
   stats: AdminStats | null;
@@ -68,12 +69,16 @@ interface AuthState {
   login: (token: string) => Promise<void>;
   logout: () => void;
   fetchLicense: () => Promise<void>;
+  fetchLicenses: () => Promise<void>;
+  refreshAll: () => Promise<void>;
   fetchDevices: () => Promise<void>;
   fetchShifts: () => Promise<void>;
   fetchStats: () => Promise<void>;
   createLicense: (data: CreateLicenseData) => Promise<License>;
   startShift: (hours: number) => Promise<void>;
   stopShift: (reason: string) => Promise<void>;
+  rotateProxy: (deviceId: number) => Promise<void>;
+  deleteDevice: (deviceId: number) => Promise<void>;
 }
 
 interface CreateLicenseData {
@@ -85,7 +90,19 @@ interface CreateLicenseData {
   base_lon: number;
 }
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+
+function extractItems<T>(data: any): T[] {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(data?.results)) return data.results;
+  if (Array.isArray(data?.data)) return data.data;
+  return [];
+}
+
+function apiError(error: any, fallback: string): string {
+  return error?.response?.data?.detail || error?.response?.data?.error || error?.message || fallback;
+}
 
 const api = axios.create({
   baseURL: API_URL,
@@ -100,12 +117,21 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+api.interceptors.response.use(
+  (response) => response,
+  (error) => {
+    if (error?.response?.status === 401) useAuthStore.getState().logout();
+    return Promise.reject(error);
+  }
+);
+
 export const useAuthStore = create<AuthState>()(
   persist(
     (set, get) => ({
       isAuthenticated: false,
       adminToken: null,
       license: null,
+      licenses: [],
       devices: [],
       shifts: [],
       stats: null,
@@ -119,9 +145,7 @@ export const useAuthStore = create<AuthState>()(
           await api.get('/admin/stats', { headers: { 'X-Admin-Token': token } });
           set({ adminToken: token, isAuthenticated: true, isLoading: false });
           // Carrega dados iniciais
-          get().fetchStats();
-          get().fetchDevices();
-          get().fetchShifts();
+          await get().refreshAll();
         } catch (error: any) {
           set({ error: error.response?.data?.error || 'Token inválido', isLoading: false });
           throw error;
@@ -133,6 +157,7 @@ export const useAuthStore = create<AuthState>()(
           isAuthenticated: false,
           adminToken: null,
           license: null,
+          licenses: [],
           devices: [],
           shifts: [],
           stats: null,
@@ -140,60 +165,79 @@ export const useAuthStore = create<AuthState>()(
       },
 
       fetchLicense: async () => {
+        await get().fetchLicenses();
+        set({ license: get().licenses[0] ?? null });
+      },
+
+      fetchLicenses: async () => {
         try {
-          const response = await api.get('/admin/licenses?page_size=1');
-          if (response.data.items.length > 0) {
-            set({ license: response.data.items[0] });
-          }
+          const response = await api.get('/admin/licenses', { params: { page: 1, page_size: 100 } });
+          const licenses = extractItems<License>(response.data);
+          set({ licenses, license: licenses[0] ?? null, error: null });
         } catch (error) {
-          console.error('Erro ao buscar licença:', error);
+          set({ error: apiError(error, 'Erro ao buscar licenças') });
         }
       },
 
       fetchDevices: async () => {
         try {
-          const response = await api.get('/admin/licenses');
-          // Em produção, teria endpoint específico para devices
-          // Por agora, mock
-          set({ devices: [] });
+          const response = await api.get('/admin/devices', { params: { page: 1, page_size: 100 } });
+          set({ devices: extractItems<Device>(response.data), error: null });
         } catch (error) {
-          console.error('Erro ao buscar dispositivos:', error);
+          set({ error: apiError(error, 'Erro ao buscar dispositivos') });
         }
       },
 
       fetchShifts: async () => {
         try {
-          // Mock por enquanto
-          set({ shifts: [] });
+          const response = await api.get('/admin/shifts', { params: { page: 1, page_size: 100 } });
+          set({ shifts: extractItems<Shift>(response.data), error: null });
         } catch (error) {
-          console.error('Erro ao buscar turnos:', error);
+          set({ error: apiError(error, 'Erro ao buscar turnos') });
         }
       },
 
       fetchStats: async () => {
         try {
           const response = await api.get('/admin/stats');
-          set({ stats: response.data });
+          set({ stats: response.data?.data ?? response.data, error: null });
         } catch (error) {
-          console.error('Erro ao buscar stats:', error);
+          set({ error: apiError(error, 'Erro ao buscar estatísticas') });
+        }
+      },
+
+      refreshAll: async () => {
+        set({ isLoading: true });
+        try {
+          await Promise.all([get().fetchStats(), get().fetchLicenses(), get().fetchDevices(), get().fetchShifts()]);
+        } finally {
+          set({ isLoading: false });
         }
       },
 
       createLicense: async (data: CreateLicenseData) => {
         const response = await api.post('/admin/create-license', data);
-        return response.data;
+        await Promise.all([get().fetchLicenses(), get().fetchStats()]);
+        return response.data?.data ?? response.data;
       },
 
       startShift: async (hours: number) => {
         await api.post('/devices/start-shift', { hours });
-        get().fetchDevices();
-        get().fetchShifts();
+        await Promise.all([get().fetchDevices(), get().fetchShifts(), get().fetchStats()]);
       },
 
       stopShift: async (reason: string) => {
         await api.post('/devices/stop-shift', { reason });
-        get().fetchDevices();
-        get().fetchShifts();
+        await Promise.all([get().fetchDevices(), get().fetchShifts(), get().fetchStats()]);
+      },
+      rotateProxy: async (deviceId: number) => {
+        await api.post(`/admin/devices/${deviceId}/rotate-proxy`);
+        await get().fetchDevices();
+      },
+
+      deleteDevice: async (deviceId: number) => {
+        await api.delete(`/admin/devices/${deviceId}`);
+        await Promise.all([get().fetchDevices(), get().fetchStats()]);
       },
     }),
     {
@@ -202,6 +246,9 @@ export const useAuthStore = create<AuthState>()(
         adminToken: state.adminToken,
         isAuthenticated: state.isAuthenticated,
       }),
+      onRehydrateStorage: () => (state) => {
+        if (state) state.isLoading = false;
+      },
     }
   )
 );

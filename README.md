@@ -113,3 +113,20 @@ O painel usa **token administrativo** (header `X-Admin-Token`) para autenticaç�
 ---
 
 **DroidPulse Cloud v8.0** — Infraestrutura Elástica de Dispositivos Android em Nuvem
+## 🔌 Contrato esperado do backend
+
+O painel envia o token administrativo no header `X-Admin-Token` e espera estes endpoints em `NEXT_PUBLIC_API_URL`:
+
+| Método | Endpoint | Uso |
+|---|---|---|
+| `GET` | `/admin/stats` | Estatísticas do dashboard e validação do token |
+| `GET` | `/admin/licenses?page=1&page_size=100` | Lista de licenças |
+| `POST` | `/admin/create-license` | Criação de licença |
+| `GET` | `/admin/devices?page=1&page_size=100` | Lista de dispositivos |
+| `POST` | `/admin/devices/{id}/rotate-proxy` | Rotação de proxy |
+| `DELETE` | `/admin/devices/{id}` | Exclusão de dispositivo |
+| `GET` | `/admin/shifts?page=1&page_size=100` | Histórico de turnos |
+| `POST` | `/devices/start-shift` | Iniciar turno |
+| `POST` | `/devices/stop-shift` | Parar turno |
+
+Listas podem retornar um array direto ou um objeto com `items`, `results` ou `data`.
