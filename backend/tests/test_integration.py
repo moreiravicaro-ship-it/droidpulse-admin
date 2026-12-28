@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 os.environ.setdefault("DROIDPULSE_ADMIN_TOKEN", "test-token")
+os.environ["DROIDPULSE_ALLOW_INTERNAL_ADMIN_TOKEN"] = "1"
 os.environ.setdefault("DROIDPULSE_ADMIN_EMAIL", "admin@example.com")
 os.environ.setdefault("DROIDPULSE_ADMIN_PASSWORD", "senha-teste")
 os.environ.setdefault("DROIDPULSE_DB_PATH", str(Path(__file__).with_name("test-droidpulse.db")))
@@ -19,6 +20,7 @@ import app as api  # noqa: E402
 
 client = TestClient(api.app)
 admin = {"X-Admin-Token": os.environ["DROIDPULSE_ADMIN_TOKEN"]}
+os.environ["DROIDPULSE_ALLOW_INTERNAL_ADMIN_TOKEN"] = "1"
 SUFFIX = uuid.uuid4().hex[:8]
 
 
@@ -35,7 +37,7 @@ def test_customer_admin_end_to_end(monkeypatch):
     # 1) Cliente cadastra -> admin vê o cadastro.
     registered = client.post(
         "/customer/register",
-        json={"email": email, "password": "senha-cliente-1", "name": "Cliente E2E", "phone": "+55 11 97777-6666"},
+        json={"email": email, "password": "senha-cliente-1", "accept_terms": True, "accept_privacy": True, "name": "Cliente E2E", "phone": "+55 11 97777-6666"},
     )
     assert registered.status_code == 201, registered.text
     customer_id = registered.json()["customer"]["id"]
@@ -56,7 +58,7 @@ def test_customer_admin_end_to_end(monkeypatch):
 
     seen = client.get(f"/admin/orders/{order['id']}", headers=admin).json()
     assert seen["status"] == "pending_payment"
-    assert seen["customer_email"] == email
+    assert "***@" in seen["customer_email"]
     overview = client.get("/admin/overview", headers=admin).json()
     assert overview["orders"]["by_status"].get("pending_payment", 0) >= 1
     assert overview["pix_configured"] is True
@@ -99,7 +101,7 @@ def test_customer_admin_end_to_end(monkeypatch):
     assert task.status_code == 201, task.text
     admin_tasks = client.get("/admin/tasks", headers=admin, params={"customer_id": customer_id}).json()["items"]
     assert admin_tasks[0]["id"] == task.json()["id"]
-    assert admin_tasks[0]["customer_email"] == email
+    assert "***@" in admin_tasks[0]["customer_email"]
     assert admin_tasks[0]["status"] == "queued"
 
     # 6) Cliente abre ticket -> admin vê, responde -> cliente vê e responde.
@@ -113,7 +115,7 @@ def test_customer_admin_end_to_end(monkeypatch):
     assert ticket.json()["messages"][0]["author_type"] == "customer"
 
     admin_tickets = client.get("/admin/support/tickets", headers=admin, params={"status": "open"}).json()["items"]
-    assert any(item["id"] == ticket_id and item["customer_email"] == email for item in admin_tickets)
+    assert any(item["id"] == ticket_id and "***@" in item["customer_email"] for item in admin_tickets)
     assert client.get("/admin/overview", headers=admin).json()["tickets"]["open"] >= 1
 
     replied = client.post(
@@ -139,7 +141,7 @@ def test_customer_admin_end_to_end(monkeypatch):
     # Isolamento de ticket: outro cliente não enxerga.
     other = client.post(
         "/customer/register",
-        json={"email": f"outro-{SUFFIX}@exemplo.com", "password": "senha-outro-1"},
+        json={"email": f"outro-{SUFFIX}@exemplo.com", "password": "senha-outro-1", "accept_terms": True, "accept_privacy": True},
     ).json()
     other_headers = {"Authorization": f"Bearer {other['access_token']}"}
     assert client.get(f"/customer/support/tickets/{ticket_id}", headers=other_headers).status_code == 404
@@ -156,14 +158,14 @@ def test_customer_admin_end_to_end(monkeypatch):
     )
     assert assigned.status_code == 200, assigned.text
     device_view = next(d for d in client.get("/customer/me", headers=headers).json()["devices"] if d["id"] == device_id)
-    assert device_view["proxy_host"] == "proxy.exemplo.com"
+    assert "proxy_host" not in device_view
     assert device_view["proxy_status"] == "configured"
     assert "proxy_username" not in device_view  # credencial não vaza p/ cliente
     assert "proxy_password_encrypted" not in device_view
 
     admin_devices = client.get("/admin/devices", headers=admin, params={"customer_id": customer_id}).json()["items"]
     assert len(admin_devices) == 5
-    assert admin_devices[0]["customer_email"] == email
+    assert "***@" in admin_devices[0]["customer_email"]
 
     disabled = client.patch(f"/admin/devices/{device_id}", headers=admin, json={"status": "disabled"})
     assert disabled.json()["status"] == "disabled"
@@ -226,7 +228,7 @@ def test_frontend_compat_aliases(monkeypatch):
     monkeypatch.setenv("PIX_KEY", "chave-pix-de-teste@exemplo.com")
     email = f"compat-{SUFFIX}@exemplo.com"
     registered = client.post(
-        "/customer/register", json={"email": email, "password": "senha-cliente-1"}
+        "/customer/register", json={"email": email, "password": "senha-cliente-1", "accept_terms": True, "accept_privacy": True}
     ).json()
     headers = {"Authorization": f"Bearer {registered['access_token']}"}
 
@@ -257,4 +259,5 @@ def test_frontend_compat_aliases(monkeypatch):
     assert client.patch(f"/admin/customers/{customer_id}", headers=admin, json={"status": "suspended"}).status_code == 200
     assert client.get("/customer/me", headers=headers).status_code == 401
     assert client.patch(f"/admin/customers/{customer_id}", headers=admin, json={"status": "active"}).status_code == 200
-    assert client.get("/customer/me", headers=headers).status_code == 200
+    # Sessão antiga não ressuscita após suspensão; cliente entra de novo.
+    assert client.get("/customer/me", headers=headers).status_code == 401

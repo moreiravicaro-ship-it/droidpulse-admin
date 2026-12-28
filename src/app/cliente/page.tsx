@@ -94,6 +94,8 @@ export default function CustomerPage() {
   const [resetToken, setResetToken] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
+  const [acceptTerms, setAcceptTerms] = useState(false);
   const [name, setName] = useState('');
   const [licenseKey, setLicenseKey] = useState('');
   const [me, setMe] = useState<Me | null>(null);
@@ -146,12 +148,13 @@ export default function CustomerPage() {
     const tokenParam = params.get('reset_token') || params.get('token');
     if (tokenParam) {
       setResetToken(tokenParam);
+      window.history.replaceState({}, '', window.location.pathname);
       setMode('reset');
     }
   }, []);
 
   useEffect(() => {
-    const saved = localStorage.getItem('droidpulse-customer-token');
+    const saved = sessionStorage.getItem('droidpulse-customer-token');
     if (!saved) {
       setCheckingSession(false);
       return;
@@ -159,7 +162,7 @@ export default function CustomerPage() {
     setToken(saved);
     refresh(saved)
       .catch(() => {
-        localStorage.removeItem('droidpulse-customer-token');
+        sessionStorage.removeItem('droidpulse-customer-token');
         setToken(null);
         setMe(null);
       })
@@ -222,10 +225,11 @@ export default function CustomerPage() {
       const endpoint = mode === 'register' ? '/customer/register' : '/customer/login';
       const payload =
         mode === 'register'
-          ? { email, password, name: name || undefined, license_key: licenseKey || undefined }
-          : { email, password };
+          ? { email, password, name: name || undefined, license_key: licenseKey || undefined, accept_terms: acceptTerms, accept_privacy: acceptTerms }
+          : { email, password, totp_code: totpCode || undefined };
       const response = await axios.post(`${API_URL}${endpoint}`, payload, { timeout: 30000 });
-      localStorage.setItem('droidpulse-customer-token', response.data.access_token);
+      if (!response.data.access_token) { setMessage(response.data.message || 'Cadastro recebido. Tente entrar.'); setMode('login'); return; }
+      sessionStorage.setItem('droidpulse-customer-token', response.data.access_token);
       setToken(response.data.access_token);
       await refresh(response.data.access_token);
     } catch (err: any) {
@@ -309,7 +313,8 @@ export default function CustomerPage() {
   }
 
   function logout() {
-    localStorage.removeItem('droidpulse-customer-token');
+    if (token) void api(token).post('/customer/logout').catch(() => undefined);
+    sessionStorage.removeItem('droidpulse-customer-token');
     setToken(null);
     setMe(null);
     setTasks([]);
@@ -446,7 +451,7 @@ export default function CustomerPage() {
                   type="password"
                   required
                   minLength={mode === 'register' || mode === 'reset' ? 8 : 1}
-                  placeholder={mode === 'register' || mode === 'reset' ? 'Mínimo de 8 caracteres' : 'Sua senha'}
+                  placeholder={mode === 'register' || mode === 'reset' ? 'Mínimo de 10 caracteres, letras e números' : 'Sua senha'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   autoComplete={mode === 'register' || mode === 'reset' ? 'new-password' : 'current-password'}
@@ -478,6 +483,18 @@ export default function CustomerPage() {
                     Se já recebeu a chave, cole aqui para ativar seus aparelhos de uma vez. Dá para ativar depois também.
                   </p>
                 </div>
+              )}
+              {(mode === 'login') && (
+                <div>
+                  <label htmlFor="customer-totp" className="dp-label">Código 2FA (se ativado)</label>
+                  <input id="customer-totp" className="dp-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))} placeholder="000000" />
+                </div>
+              )}
+              {mode === 'register' && (
+                <label className="flex items-start gap-2 text-sm text-dark-300">
+                  <input type="checkbox" required checked={acceptTerms} onChange={(e) => setAcceptTerms(e.target.checked)} className="mt-1" />
+                  <span>Li e aceito os <Link className="underline" href="/termos">Termos</Link> e a <Link className="underline" href="/privacidade">Política de Privacidade</Link>. Não informe CPF, documento ou cartão no portal.</span>
+                </label>
               )}
               <button type="submit" disabled={busy} className="dp-btn-primary w-full py-3">
                 {busy && <Loader2 aria-hidden="true" className="h-5 w-5 animate-spin" />}
@@ -1010,7 +1027,7 @@ export default function CustomerPage() {
           initialPhone={me.customer.phone}
           onNameChanged={() => refresh(token).catch(() => undefined)}
           onTokenChanged={(newToken) => {
-            localStorage.setItem('droidpulse-customer-token', newToken);
+            sessionStorage.setItem('droidpulse-customer-token', newToken);
             setToken(newToken);
           }}
         />

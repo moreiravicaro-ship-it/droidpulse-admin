@@ -4,6 +4,7 @@ import uuid
 from pathlib import Path
 
 os.environ.setdefault("DROIDPULSE_ADMIN_TOKEN", "test-token")
+os.environ["DROIDPULSE_ALLOW_INTERNAL_ADMIN_TOKEN"] = "1"
 os.environ.setdefault("DROIDPULSE_ADMIN_EMAIL", "admin@example.com")
 os.environ.setdefault("DROIDPULSE_ADMIN_PASSWORD", "senha-teste")
 os.environ.setdefault("DROIDPULSE_DB_PATH", str(Path(__file__).with_name("test-droidpulse.db")))
@@ -14,6 +15,7 @@ import app as api  # noqa: E402
 
 client = TestClient(api.app)
 admin_headers = {"X-Admin-Token": os.environ["DROIDPULSE_ADMIN_TOKEN"]}
+os.environ["DROIDPULSE_ALLOW_INTERNAL_ADMIN_TOKEN"] = "1"
 SUFFIX = uuid.uuid4().hex[:8]
 
 
@@ -25,7 +27,7 @@ def _register(label):
     email = f"{label}-{SUFFIX}@exemplo.com"
     response = client.post(
         "/customer/register",
-        json={"email": email, "password": "senha-cliente-1", "name": label.title()},
+        json={"email": email, "password": "senha-cliente-1", "accept_terms": True, "accept_privacy": True, "name": label.title()},
     )
     assert response.status_code == 201, response.text
     return email, {"Authorization": f"Bearer {response.json()['access_token']}"}
@@ -113,7 +115,7 @@ def test_order_pix_report_approve_suspend_reactivate_and_isolation(monkeypatch):
 
     admin_list = client.get("/admin/orders", headers=admin_headers, params={"status": "pending_approval"})
     assert admin_list.status_code == 200
-    assert any(item["id"] == order["id"] and item["customer_email"] == _email for item in admin_list.json()["items"])
+    assert any(item["id"] == order["id"] and "***@" in item["customer_email"] for item in admin_list.json()["items"])
 
     approved = client.post(f"/admin/orders/{order['id']}/approve", headers=admin_headers, json={})
     assert approved.status_code == 200, approved.text
@@ -228,7 +230,7 @@ def test_profile_password_change_and_forgot_password(monkeypatch):
     profile = client.get("/customer/profile", headers=headers)
     assert profile.status_code == 200
     assert profile.json()["customer"]["email"] == email
-    assert profile.json()["support"]["whatsapp"] == "+5511999999999"
+    assert profile.json()["support"]["whatsapp"] == "5511999999999"
 
     patched = client.patch("/customer/profile", headers=headers, json={"name": "Nome Novo", "phone": "+55 11 98888-7777"})
     assert patched.status_code == 200
@@ -258,4 +260,4 @@ def test_profile_password_change_and_forgot_password(monkeypatch):
     assert existing.status_code == missing.status_code == 200
     assert existing.json() == missing.json()
     assert "token" not in existing.text.lower()
-    assert existing.json()["support"]["whatsapp"] == "+5511999999999"
+    assert existing.json()["support"]["whatsapp"] == "5511999999999"

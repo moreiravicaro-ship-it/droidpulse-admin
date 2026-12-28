@@ -6,12 +6,13 @@ import { Smartphone, Lock, Mail, AlertCircle, Loader2, Eye, EyeOff, Cpu, Gauge, 
 import { FARM_CAPACITY, FARM_HARDWARE } from '@/components/farm-status';
 
 interface LoginFormProps {
-  onLogin: (email: string, password: string) => Promise<void>;
+  onLogin: (email: string, password: string, totpCode?: string) => Promise<void>;
 }
 
 export function LoginForm({ onLogin }: LoginFormProps) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [totpCode, setTotpCode] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +22,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
     setError(null);
     setIsLoading(true);
     try {
-      await onLogin(email.trim(), password);
+      await onLogin(email.trim(), password, totpCode || undefined);
     } catch (err: any) {
       setError(err.response?.data?.detail || err.response?.data?.error || 'Falha na autenticação. Verifique e-mail e senha.');
     } finally {
@@ -132,6 +133,10 @@ export function LoginForm({ onLogin }: LoginFormProps) {
                   {showPassword ? <EyeOff aria-hidden="true" className="h-5 w-5" /> : <Eye aria-hidden="true" className="h-5 w-5" />}
                 </button>
               </div>
+            </div>
+            <div>
+              <label htmlFor="admin-totp" className="dp-label">Código 2FA (se ativado)</label>
+              <input id="admin-totp" className="dp-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={totpCode} onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))} placeholder="000000" />
             </div>
             <button type="submit" disabled={isLoading || !email.trim() || !password} className="dp-btn-primary w-full py-3">
               {isLoading ? (

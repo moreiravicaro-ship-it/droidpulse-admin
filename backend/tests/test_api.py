@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 
 os.environ["DROIDPULSE_ADMIN_TOKEN"] = "test-token"
+os.environ["DROIDPULSE_ALLOW_INTERNAL_ADMIN_TOKEN"] = "1"
 os.environ["DROIDPULSE_ADMIN_EMAIL"] = "admin@example.com"
 os.environ["DROIDPULSE_ADMIN_PASSWORD"] = "senha-teste"
 os.environ["DROIDPULSE_DB_PATH"] = str(Path(__file__).with_name("test-droidpulse.db"))
@@ -104,7 +105,7 @@ def test_customer_activation_isolation_and_simulated_tasks():
 
     registered = client.post(
         "/customer/register",
-        json={"email": "cliente1@exemplo.com", "password": "senha-cliente-1", "license_key": license_one["license_key"]},
+        json={"email": "cliente1@exemplo.com", "password": "senha-cliente-1", "accept_terms": True, "accept_privacy": True, "license_key": license_one["license_key"]},
     )
     assert registered.status_code == 201
     token_one = registered.json()["access_token"]
@@ -120,11 +121,11 @@ def test_customer_activation_isolation_and_simulated_tasks():
     # Outro cliente não ativa licença emitida para e-mail diferente.
     other = client.post(
         "/customer/register",
-        json={"email": "intruso@exemplo.com", "password": "senha-intruso-1"},
+        json={"email": "intruso@exemplo.com", "password": "senha-intruso-1", "accept_terms": True, "accept_privacy": True},
     )
     assert other.status_code == 201
     other_headers = {"Authorization": f"Bearer {other.json()['access_token']}"}
-    assert client.post("/customer/activate-license", headers=other_headers, json={"license_key": license_two["license_key"]}).status_code == 403
+    assert client.post("/customer/activate-license", headers=other_headers, json={"license_key": license_two["license_key"]}).status_code == 422
     assert client.get("/customer/me", headers=other_headers).json()["devices"] == []
 
     # Isolamento: cliente sem licença não cria tarefa no aparelho alheio.

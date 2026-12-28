@@ -1,3 +1,4 @@
+name: droidpulse
 # Produção em VPS: painel + API + worker + PostgreSQL.
 # Copie .env.deploy.example para .env e troque TODOS os placeholders.
 # Opcional: docker compose --profile https up -d --build (Caddy/HTTPS).
@@ -12,6 +13,9 @@ x-backend-env: &backend-env
   DROIDPULSE_ADMIN_TOKEN: ${DROIDPULSE_ADMIN_TOKEN:?defina DROIDPULSE_ADMIN_TOKEN no .env}
   DROIDPULSE_SECRET_KEY: ${DROIDPULSE_SECRET_KEY:-}
   DROIDPULSE_CORS_ORIGINS: ${DROIDPULSE_CORS_ORIGINS:-http://localhost:3000}
+  DROIDPULSE_ENV: ${DROIDPULSE_ENV:-production}
+  DROIDPULSE_TRUST_PROXY: ${DROIDPULSE_TRUST_PROXY:-0}
+  DROIDPULSE_REQUIRE_FIELD_ENCRYPTION: ${DROIDPULSE_REQUIRE_FIELD_ENCRYPTION:-1}
   DROIDPULSE_PROVIDER: ${DROIDPULSE_PROVIDER:-simulated}
   VMOS_BASE_URL: ${VMOS_BASE_URL:-https://api.vmoscloud.com}
   VMOS_ACCESS_KEY: ${VMOS_ACCESS_KEY:-}
@@ -53,6 +57,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped
 
   worker:
@@ -67,6 +75,10 @@ services:
         condition: service_healthy
       backend:
         condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped
 
   frontend:
@@ -83,6 +95,10 @@ services:
       - "127.0.0.1:3000:3000"
     depends_on:
       - backend
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped
 
   backup:
@@ -94,6 +110,7 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_ENCRYPTION_PASSPHRASE: ${BACKUP_ENCRYPTION_PASSPHRASE:-}
     volumes:
       - postgres-backups:/backups
     entrypoint: ["/bin/sh", "-c"]
@@ -101,8 +118,13 @@ services:
       - |
         while true; do
           stamp=$$(date +%Y%m%d-%H%M%S)
-          pg_dump -Fc -f "/backups/droidpulse-$${stamp}.dump" || true
-          find /backups -name 'droidpulse-*.dump' -mtime "+$${BACKUP_RETENTION_DAYS}" -delete || true
+          if [ -n "$${BACKUP_ENCRYPTION_PASSPHRASE}" ]; then
+            pg_dump -Fc -f /tmp/backup.dump && openssl enc -aes-256-cbc -salt -pbkdf2 -pass env:BACKUP_ENCRYPTION_PASSPHRASE -in /tmp/backup.dump -out "/backups/.tmp-$${stamp}.dump.enc" && mv "/backups/.tmp-$${stamp}.dump.enc" "/backups/droidpulse-$${stamp}.dump.enc" && sha256sum "/backups/droidpulse-$${stamp}.dump.enc" > "/backups/droidpulse-$${stamp}.dump.enc.sha256" || echo "ERRO: backup falhou" >&2
+          else
+            echo "AVISO: backup sem criptografia; defina BACKUP_ENCRYPTION_PASSPHRASE" >&2
+            pg_dump -Fc -f "/backups/.tmp-$${stamp}.dump" && mv "/backups/.tmp-$${stamp}.dump" "/backups/droidpulse-$${stamp}.dump" || echo "ERRO: backup falhou" >&2
+          fi
+          find /backups -name 'droidpulse-*.dump*' -mtime "+$${BACKUP_RETENTION_DAYS}" -delete || true
           sleep "$${BACKUP_INTERVAL_SECONDS}"
         done
     depends_on:

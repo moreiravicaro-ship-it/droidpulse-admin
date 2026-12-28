@@ -769,7 +769,7 @@ export function SupportSection({
             </a>
           )}
           {supportEmail && (
-            <a href={`mailto:${supportEmail}`} className="dp-btn-ghost">
+            <a href={/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail) ? `mailto:${supportEmail}` : "#"} className="dp-btn-ghost">
               <Mail aria-hidden="true" className="h-4 w-4" />
               {supportEmail}
             </a>

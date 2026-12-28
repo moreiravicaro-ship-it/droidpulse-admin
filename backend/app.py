@@ -13,27 +13,43 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from pydantic import ConfigDict, field_validator
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field
 
 try:
-    from providers import ProviderError, TIKTOK_PACKAGE, get_provider, validate_package
+    from providers import ProviderError, TIKTOK_PACKAGE, get_provider, validate_package, validate_public_https_url
 except ImportError:  # pragma: no cover - execução como pacote
-    from backend.providers import ProviderError, TIKTOK_PACKAGE, get_provider, validate_package
+    from backend.providers import ProviderError, TIKTOK_PACKAGE, get_provider, validate_package, validate_public_https_url
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("DROIDPULSE_DB_PATH", BASE_DIR / "droidpulse.db"))
 DATABASE_URL = (os.getenv("DATABASE_URL") or os.getenv("DROIDPULSE_DATABASE_URL") or "").strip()
 IS_POSTGRES = DATABASE_URL.startswith(("postgres://", "postgresql://"))
 ADMIN_TOKEN = os.getenv("DROIDPULSE_ADMIN_TOKEN", "").strip()
+SESSION_SIGNING_KEY = os.getenv("DROIDPULSE_SESSION_SIGNING_KEY", "").strip() or ADMIN_TOKEN
 if not ADMIN_TOKEN:
     raise RuntimeError("Defina DROIDPULSE_ADMIN_TOKEN antes de iniciar a API")
+_PLACEHOLDER = ("troque", "placeholder", "example.com", "admin@example")
+if os.getenv("DROIDPULSE_ENV", "production").strip().lower() == "production" and any(x in (ADMIN_TOKEN + SESSION_SIGNING_KEY + os.getenv("DROIDPULSE_ADMIN_PASSWORD", "")).lower() for x in _PLACEHOLDER):
+    raise RuntimeError("Troque os placeholders de segredo antes de subir em produção")
+if os.getenv("DROIDPULSE_ENV", "production").strip().lower() == "production" and len(SESSION_SIGNING_KEY) < 32 and os.getenv("DROIDPULSE_ALLOW_WEAK_SIGNING_KEY") != "1":
+    raise RuntimeError("DROIDPULSE_SESSION_SIGNING_KEY/DROIDPULSE_ADMIN_TOKEN deve ter pelo menos 32 caracteres em produção")
 ADMIN_EMAIL = os.getenv("DROIDPULSE_ADMIN_EMAIL", "").strip().lower()
 ADMIN_PASSWORD = os.getenv("DROIDPULSE_ADMIN_PASSWORD", "")
 CORS_ORIGINS = [o.strip() for o in os.getenv("DROIDPULSE_CORS_ORIGINS", "http://localhost:3000").split(",") if o.strip()]
 PROVIDER_MODE = os.getenv("DROIDPULSE_PROVIDER", "simulated").strip().lower()
+ENVIRONMENT = os.getenv("DROIDPULSE_ENV", "production").strip().lower()
+TRUST_PROXY = os.getenv("DROIDPULSE_TRUST_PROXY", "0").strip().lower() in {"1", "true", "yes"}
+ALLOW_INTERNAL_ADMIN_TOKEN = os.getenv("DROIDPULSE_ALLOW_INTERNAL_ADMIN_TOKEN", "0").strip().lower() in {"1", "true", "yes"}
+ADMIN_SESSION_SECONDS = int(os.getenv("DROIDPULSE_ADMIN_SESSION_SECONDS", str(60 * 60 * 2)))
+CUSTOMER_SESSION_SECONDS = int(os.getenv("DROIDPULSE_CUSTOMER_SESSION_SECONDS", str(60 * 60 * 8)))
+MAX_BODY_BYTES = int(os.getenv("DROIDPULSE_MAX_BODY_BYTES", str(64 * 1024)))
+TERMS_VERSION = os.getenv("DROIDPULSE_TERMS_VERSION", "2026-12-28")
 INLINE_WORKER = os.getenv("DROIDPULSE_INLINE_WORKER", "1").strip().lower() in {"1", "true", "yes"}
+CORS_ORIGINS = [o for o in CORS_ORIGINS if o != "*" and re.match(r"^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?$", o)]
 TASK_TYPES = {"install_app", "open_app", "swipe", "tap", "wait", "tiktok_routine", "device_start", "device_stop"}
 
 
@@ -160,7 +176,20 @@ def _add_column(conn: Connection, table: str, column: str, definition: str) -> N
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
+_INIT_DONE = False
+_INIT_LOCK = threading.Lock()
+
 def init_db() -> None:
+    global _INIT_DONE
+    if _INIT_DONE:
+        return
+    with _INIT_LOCK:
+        if _INIT_DONE:
+            return
+        _init_db_once()
+        _INIT_DONE = True
+
+def _init_db_once() -> None:
     pk = "BIGSERIAL PRIMARY KEY" if IS_POSTGRES else "INTEGER PRIMARY KEY AUTOINCREMENT"
     real = "DOUBLE PRECISION" if IS_POSTGRES else "REAL"
     with db() as conn:
@@ -320,10 +349,28 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_ticket_messages ON support_messages(ticket_id, id)
             """
         )
+        conn.executescript(f"""
+            CREATE TABLE IF NOT EXISTS revoked_sessions (
+                id {pk}, jti_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS admin_security (
+                id INTEGER PRIMARY KEY, totp_secret_encrypted TEXT, totp_pending_encrypted TEXT,
+                totp_enabled INTEGER NOT NULL DEFAULT 0, recovery_codes_hash TEXT, token_version INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT
+            );
+        """)
         # Portal comercial: colunas adicionadas de forma idempotente.
         for column, definition in {
             "phone": "TEXT",
             "token_version": "INTEGER NOT NULL DEFAULT 0",
+            "totp_secret_encrypted": "TEXT",
+            "totp_pending_encrypted": "TEXT",
+            "totp_enabled": "INTEGER NOT NULL DEFAULT 0",
+            "recovery_codes_hash": "TEXT",
+            "terms_accepted_at": "TEXT",
+            "terms_version": "TEXT",
+            "privacy_accepted_at": "TEXT",
+            "deleted_at": "TEXT",
         }.items():
             _add_column(conn, "customers", column, definition)
         for column, definition in {
@@ -361,14 +408,105 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="DroidPulse API", version="8.1.0-farm", lifespan=lifespan)
+app = FastAPI(
+    title="DroidPulse API", version="8.2.0-security", lifespan=lifespan,
+    docs_url="/docs" if os.getenv("DROIDPULSE_ENABLE_DOCS") == "1" else None,
+    redoc_url=None, openapi_url="/openapi.json" if os.getenv("DROIDPULSE_ENABLE_DOCS") == "1" else None,
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Admin-Token", "X-Request-ID"],
+    max_age=600,
 )
+
+_RATE_BUCKETS: dict[str, list[float]] = {}
+_RATE_LOCK = threading.Lock()
+_AUTH_FAILURES: dict[str, tuple[int, float]] = {}
+
+def _client_ip(request: Request) -> str:
+    if TRUST_PROXY:
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded[:64]
+    return request.client.host if request.client else "unknown"
+
+def _rate_key(request: Request, bucket: str, identity: str = "") -> str:
+    raw = f"{bucket}|{_client_ip(request)}|{identity.strip().lower()}"
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+def enforce_rate_limit(request: Request, bucket: str, limit: int, window: int, identity: str = "") -> None:
+    key = _rate_key(request, bucket, identity)
+    cutoff = time.time() - window
+    with _RATE_LOCK:
+        hits = [t for t in _RATE_BUCKETS.get(key, []) if t > cutoff]
+        if len(hits) >= limit:
+            retry = max(1, int(hits[0] + window - time.time()))
+            raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde e tente novamente.", headers={"Retry-After": str(retry)})
+        hits.append(time.time())
+        _RATE_BUCKETS[key] = hits
+        if len(_RATE_BUCKETS) > 10000:
+            for old_key in list(_RATE_BUCKETS)[:1000]:
+                _RATE_BUCKETS.pop(old_key, None)
+
+def check_auth_lockout(request: Request, identity: str) -> None:
+    key = _rate_key(request, "auth-fail", identity)
+    with _RATE_LOCK:
+        count, locked_until = _AUTH_FAILURES.get(key, (0, 0))
+    if locked_until > time.time():
+        raise HTTPException(status_code=429, detail="Acesso temporariamente bloqueado por tentativas inválidas.", headers={"Retry-After": str(int(locked_until-time.time())+1)})
+
+def record_auth_failure(request: Request, identity: str) -> None:
+    key = _rate_key(request, "auth-fail", identity)
+    with _RATE_LOCK:
+        count, _ = _AUTH_FAILURES.get(key, (0, 0))
+        count += 1
+        delay = 0 if count < 5 else min(900, 30 * (2 ** min(count - 5, 5)))
+        _AUTH_FAILURES[key] = (count, time.time() + delay if delay else 0)
+        if len(_AUTH_FAILURES) > 10000:
+            for old_key in list(_AUTH_FAILURES)[:1000]:
+                _AUTH_FAILURES.pop(old_key, None)
+
+def clear_auth_failures(request: Request, identity: str) -> None:
+    with _RATE_LOCK:
+        _AUTH_FAILURES.pop(_rate_key(request, "auth-fail", identity), None)
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    request_id = re.sub(r"[^A-Za-z0-9_-]", "", request.headers.get("x-request-id", ""))[:64] or secrets.token_hex(8)
+    started = time.time()
+    content_length = request.headers.get("content-length")
+    body_too_large = bool(content_length and content_length.isdigit() and int(content_length) > MAX_BODY_BYTES)
+    if not body_too_large and request.method in {"POST", "PATCH", "PUT"}:
+        body = await request.body()
+        body_too_large = len(body) > MAX_BODY_BYTES
+    if body_too_large:
+        response = JSONResponse(status_code=413, content={"detail": "Payload muito grande"})
+    else:
+        # Bearer/header auth não usa cookies: CSRF clássico não se aplica.
+        # Ainda assim, mutações cross-origin fora da allowlist são recusadas.
+        origin = request.headers.get("origin")
+        if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in CORS_ORIGINS:
+            response = JSONResponse(status_code=403, content={"detail": "Origem não autorizada"})
+        else:
+            response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(), payment=()"
+    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-site"
+    if request.url.scheme == "https" or (TRUST_PROXY and request.headers.get("x-forwarded-proto") == "https"):
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    if request.url.path.startswith(("/admin", "/customer", "/auth", "/devices")):
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["Pragma"] = "no-cache"
+    # Log de acesso sem query, corpo, tokens ou conteúdo do cliente.
+    print(json.dumps({"event":"http_access","request_id":request_id,"method":request.method,"path":request.url.path,"status":response.status_code,"duration_ms":round((time.time()-started)*1000)}), flush=True)
+    return response
 
 
 def _b64(data: bytes) -> str:
@@ -377,43 +515,74 @@ def _b64(data: bytes) -> str:
 
 def make_token(subject: str, role: str, customer_id: int | None = None, token_version: int = 0) -> str:
     header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
-    payload_data: dict[str, Any] = {"sub": subject, "role": role, "exp": int(time.time()) + 60 * 60 * 12}
+    ttl = ADMIN_SESSION_SECONDS if role == "admin" else CUSTOMER_SESSION_SECONDS
+    payload_data: dict[str, Any] = {"sub": subject, "role": role, "iss": "droidpulse", "aud": "droidpulse-portal", "iat": int(time.time()), "nbf": int(time.time()) - 5, "jti": secrets.token_urlsafe(18), "exp": int(time.time()) + ttl}
+    if role == "admin":
+        payload_data["tv"] = int(token_version or 0)
     if customer_id is not None:
         payload_data["customer_id"] = customer_id
         payload_data["tv"] = int(token_version or 0)
     payload = _b64(json.dumps(payload_data, separators=(",", ":")).encode())
-    signature = _b64(hmac.new(ADMIN_TOKEN.encode(), f"{header}.{payload}".encode(), hashlib.sha256).digest())
+    signature = _b64(hmac.new(SESSION_SIGNING_KEY.encode(), f"{header}.{payload}".encode(), hashlib.sha256).digest())
     return f"{header}.{payload}.{signature}"
 
 
 def decode_token(token: str) -> dict | None:
     try:
         header, payload, signature = token.split(".")
-        expected = _b64(hmac.new(ADMIN_TOKEN.encode(), f"{header}.{payload}".encode(), hashlib.sha256).digest())
+        expected = _b64(hmac.new(SESSION_SIGNING_KEY.encode(), f"{header}.{payload}".encode(), hashlib.sha256).digest())
         if not secrets.compare_digest(signature, expected):
             return None
-        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        if int(data.get("exp", 0)) <= int(time.time()):
+        header_data = json.loads(base64.urlsafe_b64decode(header + "=" * (-len(header) % 4)))
+        if header_data.get("alg") != "HS256":
             return None
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        if int(data.get("exp", 0)) <= int(time.time()) or int(data.get("nbf", 0)) > int(time.time()) + 60:
+            return None
+        if data.get("iss") not in {None, "droidpulse"} or data.get("aud") not in {None, "droidpulse-portal"}:
+            return None
+        if data.get("jti"):
+            init_db()
+            with db() as conn:
+                revoked = conn.execute("SELECT id FROM revoked_sessions WHERE jti_hash = ?", (hashlib.sha256(str(data["jti"]).encode()).hexdigest(),)).fetchone()
+            if revoked:
+                return None
         return data
     except Exception:
         return None
 
 
+def admin_token_version() -> int:
+    init_db()
+    with db() as conn:
+        row = conn.execute("SELECT token_version FROM admin_security WHERE id = 1").fetchone()
+    return int(row["token_version"]) if row else 0
+
 def valid_session_token(token: str) -> bool:
     data = decode_token(token)
-    return bool(data and data.get("sub") == ADMIN_EMAIL and data.get("role", "admin") == "admin")
-
+    return bool(data and data.get("sub") == ADMIN_EMAIL and data.get("role") == "admin" and int(data.get("tv", 0) or 0) == admin_token_version())
 
 def require_admin(x_admin_token: str | None = Header(default=None)) -> None:
-    if not x_admin_token or not (secrets.compare_digest(x_admin_token, ADMIN_TOKEN) or valid_session_token(x_admin_token)):
+    internal_ok = ALLOW_INTERNAL_ADMIN_TOKEN and bool(x_admin_token) and secrets.compare_digest(x_admin_token, ADMIN_TOKEN)
+    if not x_admin_token or not (internal_ok or valid_session_token(x_admin_token)):
         raise HTTPException(status_code=401, detail="Sessão inválida ou expirada")
+
+def revoke_token(token: str) -> None:
+    data = decode_token(token)
+    if not data or not data.get("jti"):
+        return
+    init_db()
+    with db() as conn:
+        try:
+            conn.execute("INSERT INTO revoked_sessions (jti_hash, expires_at, created_at) VALUES (?, ?, ?)", (hashlib.sha256(str(data["jti"]).encode()).hexdigest(), datetime.fromtimestamp(int(data["exp"]), timezone.utc).isoformat(), iso(now())))
+        except Exception:
+            pass
 
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 240_000)
-    return f"pbkdf2_sha256$240000${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 600_000)
+    return f"pbkdf2_sha256$600000${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
 
 
 def verify_password(password: str, stored: str) -> bool:
@@ -423,6 +592,104 @@ def verify_password(password: str, stored: str) -> bool:
         return secrets.compare_digest(base64.b64encode(digest).decode(), digest_b64)
     except Exception:
         return False
+
+
+COMMON_PASSWORDS = {"1234567890", "senha12345", "password123", "qwerty12345", "admin12345", "droidpulse1"}
+def validate_password_strength(password: str, email: str = "") -> None:
+    lowered = password.lower()
+    if len(password) < 10 or len(password) > 128 or not any(c.isalpha() for c in password) or not any(c.isdigit() for c in password):
+        raise HTTPException(status_code=422, detail="Use uma senha com pelo menos 10 caracteres, letras e números")
+    if lowered in COMMON_PASSWORDS or (email and lowered == email.strip().lower()):
+        raise HTTPException(status_code=422, detail="Essa senha é fraca ou previsível; escolha outra")
+
+_DUMMY_HASH = "pbkdf2_sha256$600000$" + base64.b64encode(b"0"*16).decode() + "$" + base64.b64encode(b"0"*32).decode()
+
+def _fernet():
+    key = os.getenv("DROIDPULSE_SECRET_KEY", "").strip()
+    if not key:
+        return None
+    from cryptography.fernet import Fernet
+    return Fernet(key.encode())
+
+def encrypt_text(value: str | None) -> str | None:
+    if value is None or value == "" or value.startswith("enc:v1:"):
+        return value
+    fernet = _fernet()
+    if not fernet:
+        if ENVIRONMENT == "production" and os.getenv("DROIDPULSE_REQUIRE_FIELD_ENCRYPTION") == "1":
+            raise HTTPException(status_code=503, detail="Criptografia de campos não configurada")
+        return value
+    return "enc:v1:" + fernet.encrypt(value.encode()).decode()
+
+def decrypt_text(value: str | None) -> str | None:
+    if not value or not value.startswith("enc:v1:"):
+        return value
+    fernet = _fernet()
+    if not fernet:
+        return None
+    try:
+        return fernet.decrypt(value[7:].encode()).decode()
+    except Exception:
+        return None
+
+def mask_email(value: str | None) -> str | None:
+    if not value or "@" not in value:
+        return value
+    local, domain = value.split("@", 1)
+    return (local[:1] + "***@" + domain) if local else "***@" + domain
+
+def mask_phone(value: str | None) -> str | None:
+    if not value:
+        return value
+    digits = re.sub(r"\D", "", value)
+    return "***" + digits[-4:] if len(digits) >= 4 else "***"
+
+def mask_secret(value: str | None) -> str | None:
+    if not value:
+        return value
+    return "***" + value[-4:] if len(value) > 4 else "***"
+
+def sanitize_audit_details(details: dict | None) -> dict:
+    allowed = {}
+    for key, value in (details or {}).items():
+        if key.lower() in {"email", "password", "token", "license_key", "proxy_host", "proxy_username", "proof_text", "payment_proof_text", "body", "phone"}:
+            continue
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            allowed[key] = value[:200] if isinstance(value, str) else value
+        elif isinstance(value, list):
+            allowed[key] = [str(v)[:100] for v in value[:20]]
+    return allowed
+
+def totp_code(secret_b32: str, timestamp: int | None = None) -> str:
+    counter = int((timestamp or time.time()) // 30)
+    digest = hmac.new(base64.b32decode(secret_b32), counter.to_bytes(8, "big"), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    code = (int.from_bytes(digest[offset:offset+4], "big") & 0x7FFFFFFF) % 1_000_000
+    return f"{code:06d}"
+
+def verify_totp(secret_encrypted: str | None, code: str | None) -> bool:
+    secret = decrypt_text(secret_encrypted)
+    if not secret or not code or not re.fullmatch(r"\d{6}", code.strip()):
+        return False
+    return any(secrets.compare_digest(totp_code(secret, int(time.time()) + delta), code.strip()) for delta in (-30, 0, 30))
+
+def make_recovery_codes() -> tuple[list[str], str]:
+    codes = [f"{secrets.token_hex(3)}-{secrets.token_hex(3)}-{secrets.token_hex(3)}" for _ in range(8)]
+    hashes = [hashlib.sha256(code.replace("-", "").upper().encode()).hexdigest() for code in codes]
+    return codes, json.dumps(hashes)
+
+def consume_recovery_code(stored: str | None, code: str | None) -> str | None:
+    if not stored or not code:
+        return None
+    try:
+        hashes = json.loads(stored)
+    except Exception:
+        return None
+    candidate = hashlib.sha256(code.replace("-", "").replace(" ", "").upper().encode()).hexdigest()
+    if candidate not in hashes:
+        return None
+    hashes.remove(candidate)
+    return json.dumps(hashes)
 
 
 def require_customer(authorization: str | None = Header(default=None)) -> dict:
@@ -443,23 +710,31 @@ def require_customer(authorization: str | None = Header(default=None)) -> dict:
 
 
 class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     email: EmailStr
-    password: str = Field(min_length=1, max_length=500)
+    password: str = Field(min_length=1, max_length=128)
+    totp_code: str | None = Field(default=None, max_length=20)
+    recovery_code: str | None = Field(default=None, max_length=40)
 
 
 class CustomerRegister(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     email: EmailStr
-    password: str = Field(min_length=8, max_length=500)
+    password: str = Field(min_length=10, max_length=128)
     name: str | None = Field(default=None, max_length=120)
     phone: str | None = Field(default=None, max_length=30)
     license_key: str | None = Field(default=None, max_length=200)
+    accept_terms: bool = False
+    accept_privacy: bool = False
 
 
 class ActivateLicense(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     license_key: str = Field(min_length=8, max_length=200)
 
 
 class CreateLicense(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     client_email: EmailStr
     max_devices: int = Field(ge=1, le=100)
     days_valid: int = Field(ge=1, le=3650)
@@ -469,14 +744,17 @@ class CreateLicense(BaseModel):
 
 
 class StartShift(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     hours: float = Field(gt=0, le=24)
 
 
 class StopShift(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     reason: str = Field(default="manual", max_length=100)
 
 
 class TaskCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     device_id: int
     task_type: Literal["install_app", "open_app", "swipe", "tap", "wait", "tiktok_routine"]
     package_name: str | None = Field(default=None, max_length=200)
@@ -492,6 +770,7 @@ class TaskCreate(BaseModel):
 
 
 class DeviceAssign(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     provider: Literal["simulated", "vmos", "redroid"] = "simulated"
     external_device_id: str | None = Field(default=None, max_length=200)
     provider_status: str = Field(default="provisioned", max_length=50)
@@ -499,15 +778,15 @@ class DeviceAssign(BaseModel):
     proxy_host: str | None = Field(default=None, max_length=255)
     proxy_port: int | None = Field(default=None, ge=1, le=65535)
     proxy_username: str | None = Field(default=None, max_length=200)
-    proxy_password: str | None = Field(default=None, max_length=500)
+    proxy_password: str | None = Field(default=None, max_length=256)
     proxy_status: str = Field(default="configured", max_length=50)
 
 
-def license_dict(row: dict, active_devices_count: int = 0, include_key: bool = True) -> dict:
+def license_dict(row: dict, active_devices_count: int = 0, include_key: bool = False) -> dict:
     expires = parse_dt(row["expires_at"])
     result = {
         "id": row["id"],
-        "client_email": row["client_email"],
+        "client_email": mask_email(row["client_email"]),
         "max_devices": row["max_devices"],
         "status": row["status"] if expires > now() else "expired",
         "expires_at": row["expires_at"],
@@ -525,10 +804,18 @@ def license_dict(row: dict, active_devices_count: int = 0, include_key: bool = T
 
 
 def device_dict(row: dict, customer_view: bool = False) -> dict:
-    result = dict(row)
-    result.pop("proxy_password_encrypted", None)
     if customer_view:
-        result.pop("proxy_username", None)
+        keys = ["id", "license_id", "instance_uid", "city_target", "status", "provider", "provider_status", "proxy_status", "current_proxy_city", "total_shift_hours", "total_data_mb", "last_heartbeat", "created_at", "updated_at"]
+        result = {key: row.get(key) for key in keys}
+    else:
+        result = dict(row)
+        result.pop("proxy_password_encrypted", None)
+        result["proxy_username_masked"] = mask_secret(result.pop("proxy_username", None))
+        result.pop("owner_customer_id", None)
+        result.pop("license_expires_at", None)
+        result.pop("license_status", None)
+        if result.get("customer_email"):
+            result["customer_email"] = mask_email(result["customer_email"])
     result["simulated"] = (result.get("provider") or "simulated") == "simulated"
     return result
 
@@ -541,6 +828,16 @@ def task_dict(row: dict) -> dict:
             result[target] = json.loads(raw) if raw else None
         except json.JSONDecodeError:
             result[target] = {"raw": raw}
+    if isinstance(result.get("result"), dict):
+        result["result"] = {k: v for k, v in result["result"].items() if k != "provider_response"}
+    if result.get("error"):
+        result["error"] = "A tarefa falhou. Verifique o aparelho/provedor ou fale com o suporte."
+    if result.get("customer_email"):
+        result["customer_email"] = mask_email(result["customer_email"])
+    if result.get("customer_name"):
+        result["customer_name"] = decrypt_text(result["customer_name"])
+    if isinstance(result.get("payload"), dict) and result["payload"].get("apk_url"):
+        result["payload"] = {**result["payload"], "apk_url": "[url omitida]"}
     result["simulated"] = (result.get("provider") or "simulated") == "simulated"
     return result
 
@@ -566,13 +863,13 @@ def encrypt_proxy_password(password: str | None) -> str | None:
 def activate_license_for_customer(conn: Connection, customer: dict, license_key: str) -> dict:
     row = conn.execute("SELECT * FROM licenses WHERE license_key = ?", (license_key.strip(),)).fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail="Licença não encontrada")
+        raise HTTPException(status_code=422, detail="Licença inválida ou indisponível")
     if row["client_email"].strip().lower() != customer["email"].strip().lower():
-        raise HTTPException(status_code=403, detail="Esta licença foi emitida para outro e-mail")
+        raise HTTPException(status_code=422, detail="Licença inválida ou indisponível")
     if parse_dt(row["expires_at"]) <= now() or row["status"] != "active":
-        raise HTTPException(status_code=409, detail="Licença expirada ou inativa")
+        raise HTTPException(status_code=422, detail="Licença inválida ou indisponível")
     if row.get("customer_id") and int(row["customer_id"]) != int(customer["id"]):
-        raise HTTPException(status_code=409, detail="Licença já ativada por outro cliente")
+        raise HTTPException(status_code=422, detail="Licença inválida ou indisponível")
     if not row.get("customer_id"):
         conn.execute(
             "UPDATE licenses SET customer_id = ?, activated_at = ? WHERE id = ?",
@@ -625,64 +922,108 @@ def health() -> dict:
     return {
         "status": "ok",
         "service": "droidpulse-api",
-        "version": "8.1.0-farm",
-        "database": "postgresql" if IS_POSTGRES else "sqlite",
-        "provider": PROVIDER_MODE,
+        "version": "8.2.0-security",
         "simulated": PROVIDER_MODE == "simulated",
     }
 
 
 @app.post("/auth/login")
-def login(payload: LoginRequest) -> dict:
+def login(payload: LoginRequest, request: Request) -> dict:
+    enforce_rate_limit(request, "admin-login", 20, 900, payload.email)
+    check_auth_lockout(request, "admin:" + payload.email.strip().lower())
     if not ADMIN_EMAIL or not ADMIN_PASSWORD:
         raise HTTPException(status_code=503, detail="Login por e-mail e senha ainda não configurado")
-    if not (secrets.compare_digest(payload.email.strip().lower(), ADMIN_EMAIL) and secrets.compare_digest(payload.password, ADMIN_PASSWORD)):
+    email_ok = secrets.compare_digest(payload.email.strip().lower(), ADMIN_EMAIL)
+    password_ok = secrets.compare_digest(payload.password, ADMIN_PASSWORD)
+    if not (email_ok and password_ok):
+        record_auth_failure(request, "admin:" + payload.email.strip().lower())
         raise HTTPException(status_code=401, detail="E-mail ou senha inválidos")
-    return {"access_token": make_token(ADMIN_EMAIL, "admin"), "token_type": "bearer", "expires_in": 60 * 60 * 12}
+    init_db()
+    with db() as conn:
+        security = conn.execute("SELECT * FROM admin_security WHERE id = 1").fetchone()
+        if security and security.get("totp_enabled"):
+            remaining = consume_recovery_code(security.get("recovery_codes_hash"), payload.recovery_code)
+            if remaining is not None:
+                conn.execute("UPDATE admin_security SET recovery_codes_hash = ?, updated_at = ? WHERE id = 1", (remaining, iso(now())))
+            elif not verify_totp(security.get("totp_secret_encrypted"), payload.totp_code):
+                record_auth_failure(request, "admin:" + payload.email.strip().lower())
+                raise HTTPException(status_code=401, detail="Informe o código de autenticação em duas etapas")
+    clear_auth_failures(request, "admin:" + payload.email.strip().lower())
+    return {"access_token": make_token(ADMIN_EMAIL, "admin", token_version=admin_token_version()), "token_type": "bearer", "expires_in": ADMIN_SESSION_SECONDS}
 
+@app.post("/auth/logout")
+def admin_logout(x_admin_token: str | None = Header(default=None)) -> dict:
+    require_admin(x_admin_token)
+    if x_admin_token:
+        revoke_token(x_admin_token)
+    return {"message": "Sessão encerrada"}
+
+@app.post("/customer/logout")
+def customer_logout(authorization: str | None = Header(default=None), customer: dict = Depends(require_customer)) -> dict:
+    if authorization:
+        revoke_token(authorization.split(" ", 1)[1].strip())
+    return {"message": "Sessão encerrada"}
 
 @app.post("/customer/register", status_code=201)
-def customer_register(payload: CustomerRegister) -> dict:
+def customer_register(payload: CustomerRegister, request: Request):
+    enforce_rate_limit(request, "register", 10, 3600, payload.email)
+    validate_password_strength(payload.password, payload.email)
+    if not (payload.accept_terms and payload.accept_privacy):
+        raise HTTPException(status_code=422, detail="Aceite os Termos e a Política de Privacidade para criar a conta")
     init_db()
     email = payload.email.strip().lower()
     created = iso(now())
     with db() as conn:
         if conn.execute("SELECT id FROM customers WHERE email = ?", (email,)).fetchone():
-            raise HTTPException(status_code=409, detail="E-mail já cadastrado")
+            verify_password(payload.password, _DUMMY_HASH)
+            return JSONResponse(status_code=202, content={"status": "accepted", "message": "Se os dados estiverem corretos, a conta estará pronta. Tente entrar ou fale com o suporte."})
         cursor = conn.execute(
-            "INSERT INTO customers (email, password_hash, name, phone, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (email, hash_password(payload.password), payload.name, payload.phone, created, created),
+            "INSERT INTO customers (email, password_hash, name, phone, terms_accepted_at, terms_version, privacy_accepted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (email, hash_password(payload.password), encrypt_text(payload.name), encrypt_text(payload.phone), created, TERMS_VERSION, created, created, created),
         )
         customer = conn.execute("SELECT * FROM customers WHERE id = ?", (cursor.lastrowid,)).fetchone()
         license_row = activate_license_for_customer(conn, customer, payload.license_key) if payload.license_key else None
-        audit(conn, "customer", customer["id"], "customer.registered", "customer", int(customer["id"]), {"email": email})
+        audit(conn, "customer", customer["id"], "customer.registered", "customer", int(customer["id"]), {"terms_version": TERMS_VERSION})
     return {
         "access_token": make_token(email, "customer", int(customer["id"]), int(customer.get("token_version") or 0)),
         "token_type": "bearer",
-        "expires_in": 60 * 60 * 12,
+        "expires_in": CUSTOMER_SESSION_SECONDS,
         "customer": {"id": customer["id"], "email": email, "name": payload.name, "phone": payload.phone},
         "license": license_dict(license_row, include_key=False) if license_row else None,
     }
 
 
 @app.post("/customer/login")
-def customer_login(payload: LoginRequest) -> dict:
+def customer_login(payload: LoginRequest, request: Request) -> dict:
+    enforce_rate_limit(request, "customer-login", 30, 900, payload.email)
+    check_auth_lockout(request, "customer:" + payload.email.strip().lower())
     init_db()
     email = payload.email.strip().lower()
     with db() as conn:
         customer = conn.execute("SELECT * FROM customers WHERE email = ? AND status = 'active'", (email,)).fetchone()
-    if not customer or not verify_password(payload.password, customer["password_hash"]):
-        raise HTTPException(status_code=401, detail="E-mail ou senha inválidos")
+        password_ok = verify_password(payload.password, customer["password_hash"] if customer else _DUMMY_HASH)
+        if not customer or not password_ok:
+            record_auth_failure(request, "customer:" + email)
+            raise HTTPException(status_code=401, detail="E-mail ou senha inválidos")
+        if customer.get("totp_enabled"):
+            remaining = consume_recovery_code(customer.get("recovery_codes_hash"), payload.recovery_code)
+            if remaining is not None:
+                conn.execute("UPDATE customers SET recovery_codes_hash = ?, updated_at = ? WHERE id = ?", (remaining, iso(now()), customer["id"]))
+            elif not verify_totp(customer.get("totp_secret_encrypted"), payload.totp_code):
+                record_auth_failure(request, "customer:" + email)
+                raise HTTPException(status_code=401, detail="Informe o código de autenticação em duas etapas")
+    clear_auth_failures(request, "customer:" + email)
     return {
         "access_token": make_token(email, "customer", int(customer["id"]), int(customer.get("token_version") or 0)),
         "token_type": "bearer",
-        "expires_in": 60 * 60 * 12,
-        "customer": {"id": customer["id"], "email": email, "name": customer.get("name"), "phone": customer.get("phone")},
+        "expires_in": CUSTOMER_SESSION_SECONDS,
+        "customer": {"id": customer["id"], "email": email, "name": decrypt_text(customer.get("name")), "phone": decrypt_text(customer.get("phone"))},
     }
 
 
 @app.post("/customer/activate-license")
-def customer_activate(payload: ActivateLicense, customer: dict = Depends(require_customer)) -> dict:
+def customer_activate(payload: ActivateLicense, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "activate-license", 10, 3600, str(customer["id"]))
     with db() as conn:
         row = activate_license_for_customer(conn, customer, payload.license_key)
     return {"license": license_dict(row, include_key=False)}
@@ -710,7 +1051,7 @@ def customer_me(customer: dict = Depends(require_customer)) -> dict:
             "SELECT * FROM orders WHERE customer_id = ? ORDER BY id DESC LIMIT 1", (customer["id"],)
         ).fetchone()
     return {
-        "customer": {"id": customer["id"], "email": customer["email"], "name": customer.get("name"), "phone": customer.get("phone")},
+        "customer": {"id": customer["id"], "email": customer["email"], "name": decrypt_text(customer.get("name")), "phone": decrypt_text(customer.get("phone"))},
         "licenses": [license_dict(row, row["active_devices_count"], include_key=False) for row in licenses],
         "devices": [device_dict(row, customer_view=True) for row in devices],
         "subscription": order_dict(latest_order) if latest_order else None,
@@ -721,14 +1062,15 @@ def customer_me(customer: dict = Depends(require_customer)) -> dict:
 
 
 @app.get("/customer/tasks")
-def customer_tasks(customer: dict = Depends(require_customer), page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)) -> dict:
+def customer_tasks(customer: dict = Depends(require_customer), page: int = Query(1, ge=1, le=1000), page_size: int = Query(50, ge=1, le=200)) -> dict:
     with db() as conn:
         rows = conn.execute("SELECT * FROM tasks WHERE customer_id = ? ORDER BY id DESC", (customer["id"],)).fetchall()
     return paginate([task_dict(row) for row in rows], page, page_size)
 
 
 @app.post("/customer/tasks", status_code=201)
-def customer_create_task(payload: TaskCreate, customer: dict = Depends(require_customer)) -> dict:
+def customer_create_task(payload: TaskCreate, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "customer-tasks", 60, 3600, str(customer["id"]))
     task_payload = payload.model_dump(exclude={"device_id", "task_type"}, exclude_none=True)
     if payload.task_type in {"install_app", "open_app"}:
         package = payload.package_name or (TIKTOK_PACKAGE if payload.task_type == "open_app" else None)
@@ -738,8 +1080,11 @@ def customer_create_task(payload: TaskCreate, customer: dict = Depends(require_c
             task_payload["package_name"] = validate_package(package)
         except ProviderError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-    if payload.apk_url and not payload.apk_url.startswith("https://"):
-        raise HTTPException(status_code=422, detail="apk_url deve ser HTTPS")
+    if payload.apk_url:
+        try:
+            task_payload["apk_url"] = validate_public_https_url(payload.apk_url)
+        except ProviderError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     with db() as conn:
         device = owned_device(conn, int(customer["id"]), payload.device_id)
         task = enqueue_task(conn, int(customer["id"]), device, payload.task_type, task_payload)
@@ -748,7 +1093,8 @@ def customer_create_task(payload: TaskCreate, customer: dict = Depends(require_c
 
 
 @app.post("/customer/devices/{device_id}/start", status_code=201)
-def customer_start_device(device_id: int, customer: dict = Depends(require_customer)) -> dict:
+def customer_start_device(device_id: int, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "device-actions", 60, 3600, str(customer["id"]))
     with db() as conn:
         device = owned_device(conn, int(customer["id"]), device_id)
         conn.execute("UPDATE devices SET status = 'starting', updated_at = ? WHERE id = ?", (iso(now()), device_id))
@@ -757,7 +1103,8 @@ def customer_start_device(device_id: int, customer: dict = Depends(require_custo
 
 
 @app.post("/customer/devices/{device_id}/stop", status_code=201)
-def customer_stop_device(device_id: int, customer: dict = Depends(require_customer)) -> dict:
+def customer_stop_device(device_id: int, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "device-actions", 60, 3600, str(customer["id"]))
     with db() as conn:
         device = owned_device(conn, int(customer["id"]), device_id)
         conn.execute("UPDATE devices SET status = 'stopping', updated_at = ? WHERE id = ?", (iso(now()), device_id))
@@ -820,10 +1167,13 @@ def _env(*names: str) -> str:
 
 
 def support_config() -> dict:
+    url = _env("SUPPORT_URL", "DROIDPULSE_SUPPORT_URL")
+    if url and not re.match(r"^https://[A-Za-z0-9.-]+(?::443)?(?:/[^\s]*)?$", url):
+        url = ""
     return {
         "email": _env("SUPPORT_EMAIL", "DROIDPULSE_SUPPORT_EMAIL") or None,
-        "whatsapp": _env("SUPPORT_WHATSAPP", "DROIDPULSE_SUPPORT_WHATSAPP") or None,
-        "url": _env("SUPPORT_URL", "DROIDPULSE_SUPPORT_URL") or None,
+        "whatsapp": re.sub(r"\D", "", _env("SUPPORT_WHATSAPP", "DROIDPULSE_SUPPORT_WHATSAPP")) or None,
+        "url": url or None,
     }
 
 
@@ -921,7 +1271,7 @@ def payment_instructions(order: dict) -> dict:
 def audit(conn: Connection, actor_type: str, actor_id: Any, action: str, entity_type: str, entity_id: int | None, details: dict | None = None) -> None:
     conn.execute(
         "INSERT INTO audit_log (actor_type, actor_id, action, entity_type, entity_id, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (actor_type, str(actor_id) if actor_id is not None else None, action, entity_type, entity_id, json.dumps(details or {}), iso(now())),
+        (actor_type, str(actor_id) if actor_id is not None else None, action, entity_type, entity_id, json.dumps(sanitize_audit_details(details)), iso(now())),
     )
 
 
@@ -948,7 +1298,7 @@ def order_dict(row: dict, admin_view: bool = False) -> dict:
         "status": status,
         "payment_method": row.get("payment_method") or "pix_manual",
         "payment_reference": row["payment_reference"],
-        "payment_proof_text": row.get("payment_proof_text"),
+        "payment_proof_text": decrypt_text(row.get("payment_proof_text")),
         "payment_reported_at": row.get("payment_reported_at"),
         "license_id": row.get("license_id"),
         "city_target": row.get("city_target"),
@@ -963,10 +1313,10 @@ def order_dict(row: dict, admin_view: bool = False) -> dict:
         "payment": payment_instructions(row),
     }
     if admin_view:
-        result["customer_email"] = row.get("customer_email")
-        result["customer_name"] = row.get("customer_name")
+        result["customer_email"] = mask_email(row.get("customer_email"))
+        result["customer_name"] = decrypt_text(row.get("customer_name"))
         result["approved_by"] = row.get("approved_by")
-        result["admin_note"] = row.get("admin_note")
+        result["admin_note"] = decrypt_text(row.get("admin_note"))
     return result
 
 
@@ -975,6 +1325,7 @@ def public_plan(plan: dict) -> dict:
 
 
 class OrderCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     plan_code: Literal["starter", "pro", "agency"] | None = None
     plan_slug: Literal["starter", "pro", "agency"] | None = None
     max_devices: int | None = Field(default=None, ge=1, le=100)  # informativo; o plano manda
@@ -984,25 +1335,30 @@ class OrderCreate(BaseModel):
 
 
 class ReportPayment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     proof_text: str | None = Field(default=None, max_length=2000)
     note: str | None = Field(default=None, max_length=2000)
 
 
 class ProfilePatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str | None = Field(default=None, max_length=120)
     phone: str | None = Field(default=None, max_length=30)
 
 
 class ChangePassword(BaseModel):
-    current_password: str = Field(min_length=1, max_length=500)
-    new_password: str = Field(min_length=8, max_length=500)
+    model_config = ConfigDict(extra="forbid")
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=10, max_length=128)
 
 
 class ForgotPassword(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     email: EmailStr
 
 
 class AdminOrderAction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     days_valid: int | None = Field(default=None, ge=1, le=3650)
     days: int | None = Field(default=None, ge=1, le=3650)
     note: str | None = Field(default=None, max_length=1000)
@@ -1040,7 +1396,8 @@ def public_support() -> dict:
 
 
 @app.post("/customer/orders", status_code=201)
-def customer_create_order(payload: OrderCreate, customer: dict = Depends(require_customer)) -> dict:
+def customer_create_order(payload: OrderCreate, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "customer-orders", 10, 3600, str(customer["id"]))
     plan_code = payload.plan_code or payload.plan_slug
     if not plan_code:
         raise HTTPException(status_code=422, detail="Informe plan_code (starter, pro ou agency)")
@@ -1083,7 +1440,7 @@ def _own_order(conn: Connection, customer_id: int, order_id: int) -> dict:
 
 
 @app.get("/customer/orders")
-def customer_orders(customer: dict = Depends(require_customer), page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)) -> dict:
+def customer_orders(customer: dict = Depends(require_customer), page: int = Query(1, ge=1, le=1000), page_size: int = Query(50, ge=1, le=200)) -> dict:
     with db() as conn:
         rows = conn.execute("SELECT * FROM orders WHERE customer_id = ? ORDER BY id DESC", (customer["id"],)).fetchall()
     return paginate([order_dict(row) for row in rows], page, page_size)
@@ -1099,7 +1456,8 @@ def customer_order_detail(order_id: int, customer: dict = Depends(require_custom
 @app.post("/customer/orders/{order_id}/report-payment")
 @app.post("/customer/orders/{order_id}/notify-payment")
 @app.post("/customer/orders/{order_id}/mark-paid")
-def customer_report_payment(order_id: int, payload: ReportPayment | None = None, customer: dict = Depends(require_customer)) -> dict:
+def customer_report_payment(order_id: int, request: Request, payload: ReportPayment | None = None, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "report-payment", 10, 3600, str(customer["id"]))
     proof = (((payload.proof_text or payload.note) if payload else None) or "").strip() or None
     with db() as conn:
         row = _own_order(conn, int(customer["id"]), order_id)
@@ -1108,7 +1466,7 @@ def customer_report_payment(order_id: int, payload: ReportPayment | None = None,
         reported_at = row.get("payment_reported_at") or iso(now())
         conn.execute(
             "UPDATE orders SET status = 'pending_approval', payment_proof_text = COALESCE(?, payment_proof_text), payment_reported_at = ?, updated_at = ? WHERE id = ?",
-            (proof, reported_at, iso(now()), order_id),
+            (encrypt_text(proof), reported_at, iso(now()), order_id),
         )
         row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
         audit(conn, "customer", customer["id"], "order.payment_reported", "order", order_id, {"has_proof_text": bool(proof)})
@@ -1134,8 +1492,10 @@ def profile_dict(customer: dict) -> dict:
     return {
         "id": customer["id"],
         "email": customer["email"],
-        "name": customer.get("name"),
-        "phone": customer.get("phone"),
+        "name": decrypt_text(customer.get("name")),
+        "phone": decrypt_text(customer.get("phone")),
+        "totp_enabled": bool(customer.get("totp_enabled")),
+        "terms_version": customer.get("terms_version"),
         "status": customer.get("status"),
         "created_at": customer.get("created_at"),
     }
@@ -1159,7 +1519,7 @@ def customer_update_profile(payload: ProfilePatch, customer: dict = Depends(requ
     with db() as conn:
         conn.execute(
             "UPDATE customers SET name = ?, phone = ?, updated_at = ? WHERE id = ?",
-            (name, phone, iso(now()), customer["id"]),
+            (encrypt_text(name), encrypt_text(phone), iso(now()), customer["id"]),
         )
         updated = conn.execute("SELECT * FROM customers WHERE id = ?", (customer["id"],)).fetchone()
         audit(conn, "customer", customer["id"], "customer.profile_updated", "customer", int(customer["id"]), {"fields": sorted(fields)})
@@ -1168,7 +1528,9 @@ def customer_update_profile(payload: ProfilePatch, customer: dict = Depends(requ
 
 @app.post("/customer/change-password")
 @app.patch("/customer/password")
-def customer_change_password(payload: ChangePassword, customer: dict = Depends(require_customer)) -> dict:
+def customer_change_password(payload: ChangePassword, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "change-password", 10, 3600, str(customer["id"]))
+    validate_password_strength(payload.new_password, customer["email"])
     if not verify_password(payload.current_password, customer["password_hash"]):
         raise HTTPException(status_code=401, detail="Senha atual inválida")
     if payload.new_password == payload.current_password:
@@ -1184,13 +1546,14 @@ def customer_change_password(payload: ChangePassword, customer: dict = Depends(r
         "message": "Senha alterada. Sessões anteriores foram encerradas.",
         "access_token": make_token(customer["email"], "customer", int(customer["id"]), new_version),
         "token_type": "bearer",
-        "expires_in": 60 * 60 * 12,
+        "expires_in": CUSTOMER_SESSION_SECONDS,
     }
 
 
 @app.post("/customer/forgot-password")
 @app.post("/customer/password-recovery")
-def customer_forgot_password(payload: ForgotPassword) -> dict:
+def customer_forgot_password(payload: ForgotPassword, request: Request) -> dict:
+    enforce_rate_limit(request, "forgot-password", 5, 3600, payload.email)
     # Resposta idêntica exista ou não a conta; sem e-mail configurado não
     # geramos token algum e orientamos o suporte (recuperação assistida).
     email_configured = bool(_env("SMTP_HOST", "DROIDPULSE_SMTP_HOST"))
@@ -1210,6 +1573,121 @@ def customer_reset_password() -> dict:
         status_code=501,
         detail="Recuperação por token não habilitada neste ambiente. Fale com o suporte para recuperar o acesso com verificação manual.",
     )
+
+
+class TotpConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=6, max_length=6)
+    password: str = Field(min_length=1, max_length=128)
+
+class AccountDelete(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: str = Field(min_length=1, max_length=128)
+    confirm: Literal["EXCLUIR"]
+
+def _new_totp_setup(account_label: str) -> tuple[str, str]:
+    if not os.getenv("DROIDPULSE_SECRET_KEY", "").strip():
+        raise HTTPException(status_code=503, detail="Defina DROIDPULSE_SECRET_KEY antes de ativar 2FA")
+    secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+    uri = f"otpauth://totp/DroidPulse:{account_label}?secret={secret}&issuer=DroidPulse&digits=6&period=30"
+    return secret, uri
+
+@app.post("/customer/2fa/setup")
+def customer_2fa_setup(request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "2fa-setup", 5, 3600, str(customer["id"]))
+    secret, uri = _new_totp_setup(customer["email"])
+    with db() as conn:
+        conn.execute("UPDATE customers SET totp_pending_encrypted = ?, updated_at = ? WHERE id = ?", (encrypt_text(secret), iso(now()), customer["id"]))
+    return {"secret": secret, "otpauth_uri": uri, "message": "Adicione ao autenticador e confirme com um código. Guarde o segredo fora do portal."}
+
+@app.post("/customer/2fa/confirm")
+def customer_2fa_confirm(payload: TotpConfirm, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "2fa-confirm", 10, 3600, str(customer["id"]))
+    if not verify_password(payload.password, customer["password_hash"]) or not verify_totp(customer.get("totp_pending_encrypted"), payload.code):
+        raise HTTPException(status_code=401, detail="Senha ou código 2FA inválido")
+    codes, hashes = make_recovery_codes()
+    with db() as conn:
+        conn.execute("UPDATE customers SET totp_secret_encrypted = totp_pending_encrypted, totp_pending_encrypted = NULL, totp_enabled = 1, recovery_codes_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?", (hashes, iso(now()), customer["id"]))
+        audit(conn, "customer", customer["id"], "customer.2fa_enabled", "customer", int(customer["id"]), {})
+        updated = conn.execute("SELECT * FROM customers WHERE id = ?", (customer["id"],)).fetchone()
+    return {"message": "2FA ativado. Guarde os códigos de recuperação; eles não serão exibidos novamente.", "recovery_codes": codes, "access_token": make_token(customer["email"], "customer", int(customer["id"]), int(updated["token_version"])), "expires_in": CUSTOMER_SESSION_SECONDS}
+
+@app.post("/customer/2fa/disable")
+def customer_2fa_disable(payload: TotpConfirm, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "2fa-disable", 10, 3600, str(customer["id"]))
+    if not verify_password(payload.password, customer["password_hash"]) or not verify_totp(customer.get("totp_secret_encrypted"), payload.code):
+        raise HTTPException(status_code=401, detail="Senha ou código 2FA inválido")
+    with db() as conn:
+        conn.execute("UPDATE customers SET totp_secret_encrypted = NULL, totp_pending_encrypted = NULL, totp_enabled = 0, recovery_codes_hash = NULL, token_version = token_version + 1, updated_at = ? WHERE id = ?", (iso(now()), customer["id"]))
+        audit(conn, "customer", customer["id"], "customer.2fa_disabled", "customer", int(customer["id"]), {})
+        updated = conn.execute("SELECT * FROM customers WHERE id = ?", (customer["id"],)).fetchone()
+    return {"message": "2FA desativado", "access_token": make_token(customer["email"], "customer", int(customer["id"]), int(updated["token_version"])), "expires_in": CUSTOMER_SESSION_SECONDS}
+
+@app.post("/admin/2fa/setup", dependencies=[Depends(require_admin)])
+def admin_2fa_setup(request: Request) -> dict:
+    enforce_rate_limit(request, "admin-2fa-setup", 5, 3600, "admin")
+    secret, uri = _new_totp_setup(ADMIN_EMAIL or "admin")
+    init_db()
+    with db() as conn:
+        conn.execute("INSERT INTO admin_security (id, totp_pending_encrypted, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET totp_pending_encrypted = excluded.totp_pending_encrypted, updated_at = excluded.updated_at", (encrypt_text(secret), iso(now())))
+    return {"secret": secret, "otpauth_uri": uri, "message": "Adicione ao autenticador e confirme com um código."}
+
+@app.post("/admin/2fa/confirm", dependencies=[Depends(require_admin)])
+def admin_2fa_confirm(payload: TotpConfirm, request: Request) -> dict:
+    enforce_rate_limit(request, "admin-2fa-confirm", 10, 3600, "admin")
+    init_db()
+    with db() as conn:
+        security = conn.execute("SELECT * FROM admin_security WHERE id = 1").fetchone()
+        if not security or not secrets.compare_digest(payload.password, ADMIN_PASSWORD) or not verify_totp(security.get("totp_pending_encrypted"), payload.code):
+            raise HTTPException(status_code=401, detail="Senha ou código 2FA inválido")
+        codes, hashes = make_recovery_codes()
+        conn.execute("UPDATE admin_security SET totp_secret_encrypted = totp_pending_encrypted, totp_pending_encrypted = NULL, totp_enabled = 1, recovery_codes_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = 1", (hashes, iso(now())))
+        audit(conn, "admin", "admin", "admin.2fa_enabled", "admin", None, {})
+    return {"message": "2FA do admin ativado. Faça login novamente.", "recovery_codes": codes}
+
+@app.post("/admin/2fa/disable", dependencies=[Depends(require_admin)])
+def admin_2fa_disable(payload: TotpConfirm, request: Request) -> dict:
+    enforce_rate_limit(request, "admin-2fa-disable", 10, 3600, "admin")
+    init_db()
+    with db() as conn:
+        security = conn.execute("SELECT * FROM admin_security WHERE id = 1").fetchone()
+        if not security or not secrets.compare_digest(payload.password, ADMIN_PASSWORD) or not verify_totp(security.get("totp_secret_encrypted"), payload.code):
+            raise HTTPException(status_code=401, detail="Senha ou código 2FA inválido")
+        conn.execute("UPDATE admin_security SET totp_secret_encrypted = NULL, totp_pending_encrypted = NULL, totp_enabled = 0, recovery_codes_hash = NULL, token_version = token_version + 1, updated_at = ? WHERE id = 1", (iso(now()),))
+        audit(conn, "admin", "admin", "admin.2fa_disabled", "admin", None, {})
+    return {"message": "2FA do admin desativado. Faça login novamente."}
+
+@app.get("/customer/data-export")
+def customer_data_export(request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "data-export", 5, 3600, str(customer["id"]))
+    with db() as conn:
+        orders = conn.execute("SELECT * FROM orders WHERE customer_id = ? ORDER BY id", (customer["id"],)).fetchall()
+        licenses = conn.execute("SELECT * FROM licenses WHERE customer_id = ? ORDER BY id", (customer["id"],)).fetchall()
+        devices = conn.execute("SELECT d.* FROM devices d JOIN licenses l ON l.id = d.license_id WHERE l.customer_id = ? ORDER BY d.id", (customer["id"],)).fetchall()
+        tasks = conn.execute("SELECT * FROM tasks WHERE customer_id = ? ORDER BY id", (customer["id"],)).fetchall()
+        tickets = conn.execute("SELECT * FROM support_tickets WHERE customer_id = ? ORDER BY id", (customer["id"],)).fetchall()
+        audit(conn, "customer", customer["id"], "customer.data_exported", "customer", int(customer["id"]), {})
+        return {"exported_at": iso(now()), "customer": profile_dict(customer), "orders": [order_dict(r) for r in orders], "licenses": [license_dict(r, include_key=False) for r in licenses], "devices": [device_dict(r, customer_view=True) for r in devices], "tasks": [task_dict(r) for r in tasks], "tickets": [ticket_dict(conn, r, include_messages=True) for r in tickets]}
+
+@app.delete("/customer/account")
+def customer_delete_account(payload: AccountDelete, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "account-delete", 3, 3600, str(customer["id"]))
+    if not verify_password(payload.password, customer["password_hash"]):
+        raise HTTPException(status_code=401, detail="Senha inválida")
+    with db() as conn:
+        active = conn.execute("SELECT id FROM orders WHERE customer_id = ? AND status = 'active'", (customer["id"],)).fetchone()
+        if active:
+            raise HTTPException(status_code=409, detail="Cancele/encerre a assinatura ativa com o suporte antes de excluir a conta")
+        # Minimização: remove conteúdo pessoal e mantém apenas registros
+        # financeiros/operacionais anonimizados pelo período legal aplicável.
+        conn.execute("DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE customer_id = ?)", (customer["id"],))
+        conn.execute("DELETE FROM support_tickets WHERE customer_id = ?", (customer["id"],))
+        conn.execute("UPDATE tasks SET payload_json = '{}', result_json = NULL, error = NULL WHERE customer_id = ?", (customer["id"],))
+        conn.execute("UPDATE orders SET payment_proof_text = NULL, admin_note = NULL WHERE customer_id = ?", (customer["id"],))
+        conn.execute("UPDATE licenses SET client_email = ?, customer_id = NULL, status = 'cancelled' WHERE customer_id = ?", (f"deleted-{customer['id']}@invalid.local", customer["id"]))
+        conn.execute("UPDATE customers SET email = ?, password_hash = ?, name = NULL, phone = NULL, status = 'deleted', totp_secret_encrypted = NULL, totp_pending_encrypted = NULL, totp_enabled = 0, recovery_codes_hash = NULL, token_version = token_version + 1, deleted_at = ?, updated_at = ? WHERE id = ?", (f"deleted-{customer['id']}@invalid.local", hash_password(secrets.token_urlsafe(32)), iso(now()), iso(now()), customer["id"]))
+        audit(conn, "customer", customer["id"], "customer.account_deleted", "customer", int(customer["id"]), {})
+    return {"message": "Conta excluída e dados pessoais removidos/anonimizados, ressalvados registros que a lei exige reter."}
 
 
 @app.get("/customer/usage")
@@ -1365,7 +1843,7 @@ def _admin_order(conn: Connection, order_id: int) -> dict:
 
 
 @app.get("/admin/orders", dependencies=[Depends(require_admin)])
-def admin_orders(status: str | None = Query(default=None), page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=500)) -> dict:
+def admin_orders(status: str | None = Query(default=None), page: int = Query(1, ge=1, le=1000), page_size: int = Query(100, ge=1, le=500)) -> dict:
     if status is not None and status not in ORDER_STATUSES:
         raise HTTPException(status_code=422, detail="Status de pedido inválido")
     init_db()
@@ -1407,7 +1885,7 @@ def admin_approve_order(order_id: int, payload: AdminOrderAction | None = None) 
         updated = _admin_order(conn, order_id)
         audit(conn, "admin", "admin", "order.approved", "order", order_id, {"license_id": license_row["id"], "license_created": created_license, "days_valid": days})
     result = order_dict(updated, admin_view=True)
-    result["license"] = license_dict(license_row)
+    result["license"] = license_dict(license_row, include_key=True)
     return result
 
 
@@ -1424,7 +1902,7 @@ def admin_renew_order(order_id: int, payload: AdminOrderAction | None = None) ->
         updated = _admin_order(conn, order_id)
         audit(conn, "admin", "admin", "order.renewed", "order", order_id, {"license_id": license_row["id"], "days_valid": days})
     result = order_dict(updated, admin_view=True)
-    result["license"] = license_dict(license_row)
+    result["license"] = license_dict(license_row, include_key=True)
     return result
 
 
@@ -1493,7 +1971,7 @@ def admin_cancel_order(order_id: int, payload: AdminOrderAction | None = None) -
 def _admin_license(conn: Connection, license_id: int) -> dict:
     row = conn.execute("SELECT * FROM licenses WHERE id = ?", (license_id,)).fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail="Licença não encontrada")
+        raise HTTPException(status_code=422, detail="Licença inválida ou indisponível")
     return row
 
 
@@ -1545,7 +2023,7 @@ def admin_renew_license(license_id: int, payload: AdminOrderAction | None = None
 
 
 @app.get("/admin/audit-log", dependencies=[Depends(require_admin)])
-def admin_audit_log(entity_type: str | None = Query(default=None), entity_id: int | None = Query(default=None), page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=500)) -> dict:
+def admin_audit_log(entity_type: str | None = Query(default=None), entity_id: int | None = Query(default=None), page: int = Query(1, ge=1, le=1000), page_size: int = Query(100, ge=1, le=500)) -> dict:
     init_db()
     with db() as conn:
         rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC").fetchall()
@@ -1574,6 +2052,7 @@ TICKET_STATUSES = {"open", "answered", "closed"}
 
 
 class TicketCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     subject: str = Field(min_length=3, max_length=200)
     message: str | None = Field(default=None, min_length=1, max_length=5000)
     body: str | None = Field(default=None, min_length=1, max_length=5000)
@@ -1584,22 +2063,26 @@ class TicketCreate(BaseModel):
 
 
 class TicketMessageCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     message: str | None = Field(default=None, min_length=1, max_length=5000)
     body: str | None = Field(default=None, min_length=1, max_length=5000)
 
 
 class TicketPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     status: Literal["open", "answered", "closed"] | None = None
     priority: Literal["low", "normal", "high"] | None = None
 
 
 class AdminCustomerPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     status: Literal["active", "suspended"] | None = None
     name: str | None = Field(default=None, max_length=120)
     phone: str | None = Field(default=None, max_length=30)
 
 
 class DeviceStatusPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     status: Literal["stopped", "running", "starting", "stopping", "error", "disabled"]
 
 
@@ -1614,7 +2097,7 @@ def ticket_dict(conn: Connection, row: dict, include_messages: bool = False, adm
     result: dict[str, Any] = {
         "id": row["id"],
         "customer_id": row["customer_id"],
-        "subject": row["subject"],
+        "subject": decrypt_text(row["subject"]),
         "category": row["category"],
         "status": row["status"],
         "priority": row["priority"],
@@ -1626,13 +2109,13 @@ def ticket_dict(conn: Connection, row: dict, include_messages: bool = False, adm
         "updated_at": row["updated_at"],
     }
     if admin_view:
-        result["customer_email"] = row.get("customer_email")
-        result["customer_name"] = row.get("customer_name")
+        result["customer_email"] = mask_email(row.get("customer_email"))
+        result["customer_name"] = decrypt_text(row.get("customer_name"))
     if include_messages:
         messages = conn.execute(
             "SELECT * FROM support_messages WHERE ticket_id = ? ORDER BY id", (row["id"],)
         ).fetchall()
-        result["messages"] = [dict(message) for message in messages]
+        result["messages"] = [{**dict(message), "body": decrypt_text(message["body"])} for message in messages]
     return result
 
 
@@ -1662,7 +2145,7 @@ def _add_ticket_message(conn: Connection, ticket: dict, author_type: str, author
     created = iso(now())
     conn.execute(
         "INSERT INTO support_messages (ticket_id, author_type, author_id, body, created_at) VALUES (?, ?, ?, ?, ?)",
-        (ticket["id"], author_type, str(author_id), body, created),
+        (ticket["id"], author_type, str(author_id), encrypt_text(body), created),
     )
     conn.execute(
         "UPDATE support_tickets SET status = ?, last_message_at = ?, closed_at = NULL, updated_at = ? WHERE id = ?",
@@ -1673,7 +2156,8 @@ def _add_ticket_message(conn: Connection, ticket: dict, author_type: str, author
 
 @app.post("/customer/support/tickets", status_code=201)
 @app.post("/customer/tickets", status_code=201)
-def customer_create_ticket(payload: TicketCreate, customer: dict = Depends(require_customer)) -> dict:
+def customer_create_ticket(payload: TicketCreate, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "support-tickets", 10, 3600, str(customer["id"]))
     body = _message_body(payload)
     created = iso(now())
     with db() as conn:
@@ -1691,21 +2175,21 @@ def customer_create_ticket(payload: TicketCreate, customer: dict = Depends(requi
             INSERT INTO support_tickets (customer_id, subject, category, status, priority, order_id, device_id, last_message_at, created_at, updated_at)
             VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)
             """,
-            (customer["id"], payload.subject.strip(), payload.category, payload.priority, payload.order_id, payload.device_id, created, created, created),
+            (customer["id"], encrypt_text(payload.subject.strip()), payload.category, payload.priority, payload.order_id, payload.device_id, created, created, created),
         )
         ticket_id = int(cursor.lastrowid)
         conn.execute(
             "INSERT INTO support_messages (ticket_id, author_type, author_id, body, created_at) VALUES (?, 'customer', ?, ?, ?)",
-            (ticket_id, str(customer["id"]), body, created),
+            (ticket_id, str(customer["id"]), encrypt_text(body), created),
         )
         row = conn.execute("SELECT * FROM support_tickets WHERE id = ?", (ticket_id,)).fetchone()
-        audit(conn, "customer", customer["id"], "ticket.created", "ticket", ticket_id, {"subject": payload.subject.strip()[:120]})
+        audit(conn, "customer", customer["id"], "ticket.created", "ticket", ticket_id, {"category": payload.category})
         return ticket_dict(conn, row, include_messages=True)
 
 
 @app.get("/customer/support/tickets")
 @app.get("/customer/tickets")
-def customer_tickets(customer: dict = Depends(require_customer), status: str | None = Query(default=None), page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)) -> dict:
+def customer_tickets(customer: dict = Depends(require_customer), status: str | None = Query(default=None), page: int = Query(1, ge=1, le=1000), page_size: int = Query(50, ge=1, le=200)) -> dict:
     if status is not None and status not in TICKET_STATUSES:
         raise HTTPException(status_code=422, detail="Status de ticket inválido")
     with db() as conn:
@@ -1724,7 +2208,8 @@ def customer_ticket_detail(ticket_id: int, customer: dict = Depends(require_cust
 
 @app.post("/customer/support/tickets/{ticket_id}/messages", status_code=201)
 @app.post("/customer/tickets/{ticket_id}/messages", status_code=201)
-def customer_ticket_message(ticket_id: int, payload: TicketMessageCreate, customer: dict = Depends(require_customer)) -> dict:
+def customer_ticket_message(ticket_id: int, payload: TicketMessageCreate, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "support-messages", 60, 3600, str(customer["id"]))
     body = _message_body(payload)
     with db() as conn:
         row = _own_ticket(conn, int(customer["id"]), ticket_id)
@@ -1749,7 +2234,7 @@ def customer_close_ticket(ticket_id: int, customer: dict = Depends(require_custo
 
 @app.get("/admin/support/tickets", dependencies=[Depends(require_admin)])
 @app.get("/admin/tickets", dependencies=[Depends(require_admin)])
-def admin_tickets(status: str | None = Query(default=None), customer_id: int | None = Query(default=None), page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=500)) -> dict:
+def admin_tickets(status: str | None = Query(default=None), customer_id: int | None = Query(default=None), page: int = Query(1, ge=1, le=1000), page_size: int = Query(100, ge=1, le=500)) -> dict:
     if status is not None and status not in TICKET_STATUSES:
         raise HTTPException(status_code=422, detail="Status de ticket inválido")
     init_db()
@@ -1824,8 +2309,11 @@ def _admin_customer_summary(conn: Connection, customer: dict) -> dict:
     tasks = conn.execute("SELECT status, COUNT(*) AS total FROM tasks WHERE customer_id = ? GROUP BY status", (customer["id"],)).fetchall()
     tickets = conn.execute("SELECT status, COUNT(*) AS total FROM support_tickets WHERE customer_id = ? GROUP BY status", (customer["id"],)).fetchall()
     latest_order = orders[0] if orders else None
+    profile = profile_dict(customer)
+    profile["email"] = mask_email(profile["email"])
+    profile["phone"] = mask_phone(profile.get("phone"))
     return {
-        **profile_dict(customer),
+        **profile,
         "orders_count": len(orders),
         "licenses_count": len(licenses),
         "devices_count": len(devices),
@@ -1842,14 +2330,14 @@ def _admin_customer_summary(conn: Connection, customer: dict) -> dict:
 
 
 @app.get("/admin/customers", dependencies=[Depends(require_admin)])
-def admin_customers(search: str | None = Query(default=None), page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=500)) -> dict:
+def admin_customers(search: str | None = Query(default=None), page: int = Query(1, ge=1, le=1000), page_size: int = Query(100, ge=1, le=500)) -> dict:
     init_db()
     with db() as conn:
         rows = conn.execute("SELECT * FROM customers ORDER BY id DESC").fetchall()
+        if search:
+            needle = search.strip().lower()
+            rows = [row for row in rows if needle in (row.get("email") or "").lower() or needle in (decrypt_text(row.get("name")) or "").lower()]
         items = [_admin_customer_summary(conn, row) for row in rows]
-    if search:
-        needle = search.strip().lower()
-        items = [item for item in items if needle in item["email"].lower() or needle in (item.get("name") or "").lower()]
     return paginate(items, page, page_size)
 
 
@@ -1888,9 +2376,10 @@ def admin_patch_customer(customer_id: int, payload: AdminCustomerPatch) -> dict:
         status = payload.status or customer["status"]
         name = payload.name if "name" in payload.model_fields_set else customer.get("name")
         phone = payload.phone if "phone" in payload.model_fields_set else customer.get("phone")
+        token_version = int(customer.get("token_version") or 0) + (1 if status == "suspended" and customer.get("status") != "suspended" else 0)
         conn.execute(
-            "UPDATE customers SET status = ?, name = ?, phone = ?, updated_at = ? WHERE id = ?",
-            (status, name, phone, iso(now()), customer_id),
+            "UPDATE customers SET status = ?, name = ?, phone = ?, token_version = ?, updated_at = ? WHERE id = ?",
+            (status, encrypt_text(name), encrypt_text(phone), token_version, iso(now()), customer_id),
         )
         updated = conn.execute("SELECT * FROM customers WHERE id = ?", (customer_id,)).fetchone()
         audit(conn, "admin", "admin", "customer.updated", "customer", customer_id, {"status": status})
@@ -1989,7 +2478,7 @@ def stats() -> dict:
 
 
 @app.get("/admin/licenses", dependencies=[Depends(require_admin)])
-def list_licenses(page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=500)) -> dict:
+def list_licenses(page: int = Query(1, ge=1, le=1000), page_size: int = Query(100, ge=1, le=500)) -> dict:
     init_db()
     with db() as conn:
         rows = conn.execute(
@@ -2004,8 +2493,8 @@ def list_licenses(page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, 
     items = []
     for r in rows:
         item = license_dict(r, r["active_devices_count"])
-        item["customer_email"] = r.get("customer_email")
-        item["customer_name"] = r.get("customer_name")
+        item["customer_email"] = mask_email(r.get("customer_email"))
+        item["customer_name"] = decrypt_text(r.get("customer_name"))
         items.append(item)
     return paginate(items, page, page_size)
 
@@ -2049,7 +2538,7 @@ def create_license(payload: CreateLicense) -> dict:
                 ),
             )
         row = conn.execute("SELECT * FROM licenses WHERE id = ?", (license_id,)).fetchone()
-    result = license_dict(row)
+    result = license_dict(row, include_key=True)
     result["days_valid"] = payload.days_valid
     return result
 
@@ -2060,7 +2549,7 @@ def list_devices(
     license_id: int | None = Query(default=None),
     status: str | None = Query(default=None),
     provider: str | None = Query(default=None),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1000),
     page_size: int = Query(100, ge=1, le=500),
 ) -> dict:
     init_db()
@@ -2084,6 +2573,16 @@ def list_devices(
 
 @app.patch("/admin/devices/{device_id}/assign", dependencies=[Depends(require_admin)])
 def assign_device(device_id: int, payload: DeviceAssign) -> dict:
+    if payload.proxy_protocol and payload.proxy_protocol.lower() not in {"http", "https", "socks5"}:
+        raise HTTPException(status_code=422, detail="Protocolo de proxy inválido")
+    if payload.proxy_status not in {"not_configured", "configured", "active", "error", "simulated", "disabled"}:
+        raise HTTPException(status_code=422, detail="Status de proxy inválido")
+    if payload.provider_status not in {"not_provisioned", "provisioned", "active", "error", "simulated", "disabled"}:
+        raise HTTPException(status_code=422, detail="Status de provedor inválido")
+    if payload.proxy_host and (not re.fullmatch(r"[A-Za-z0-9.-]+", payload.proxy_host) or ".." in payload.proxy_host):
+        raise HTTPException(status_code=422, detail="Host de proxy inválido")
+    if payload.external_device_id and re.search(r"[\s;|&$`<>]", payload.external_device_id):
+        raise HTTPException(status_code=422, detail="ID externo inválido")
     init_db()
     encrypted = encrypt_proxy_password(payload.proxy_password)
     with db() as conn:
@@ -2092,7 +2591,7 @@ def assign_device(device_id: int, payload: DeviceAssign) -> dict:
         conn.execute(
             """
             UPDATE devices SET provider = ?, external_device_id = ?, provider_status = ?,
-                proxy_protocol = ?, proxy_host = ?, proxy_port = ?, proxy_username = ?,
+                proxy_protocol = ?, proxy_host = ?, proxy_port = ?, proxy_username = COALESCE(?, proxy_username),
                 proxy_password_encrypted = COALESCE(?, proxy_password_encrypted),
                 proxy_status = ?, updated_at = ?
             WHERE id = ?
@@ -2122,7 +2621,7 @@ def admin_tasks(
     status: str | None = Query(default=None),
     customer_id: int | None = Query(default=None),
     device_id: int | None = Query(default=None),
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=1000),
     page_size: int = Query(100, ge=1, le=500),
 ) -> dict:
     init_db()
@@ -2171,7 +2670,7 @@ def delete_device(device_id: int) -> None:
 
 
 @app.get("/admin/shifts", dependencies=[Depends(require_admin)])
-def list_shifts(page: int = Query(1, ge=1), page_size: int = Query(100, ge=1, le=500)) -> dict:
+def list_shifts(page: int = Query(1, ge=1, le=1000), page_size: int = Query(100, ge=1, le=500)) -> dict:
     init_db()
     with db() as conn:
         rows = conn.execute("SELECT * FROM shifts ORDER BY id DESC").fetchall()
@@ -2183,7 +2682,7 @@ def start_shift(payload: StartShift) -> dict:
     init_db()
     started = now()
     with db() as conn:
-        devices = conn.execute("SELECT * FROM devices WHERE status != 'running' ORDER BY id").fetchall()
+        devices = conn.execute("SELECT d.* FROM devices d JOIN licenses l ON l.id = d.license_id WHERE d.status NOT IN ('running', 'disabled') AND l.status = 'active' AND l.expires_at > ? ORDER BY d.id", (iso(started),)).fetchall()
         if not devices:
             raise HTTPException(status_code=409, detail="Nenhum dispositivo parado disponível para iniciar turno")
         created = []
@@ -2238,25 +2737,32 @@ def _set_device_status(device_id: int, status: str) -> None:
 
 def execute_task(task: dict) -> None:
     with db() as conn:
-        device = conn.execute("SELECT * FROM devices WHERE id = ?", (task["device_id"],)).fetchone()
+        device = conn.execute("""
+            SELECT d.*, l.status AS license_status, l.expires_at AS license_expires_at, c.status AS customer_status
+            FROM devices d JOIN licenses l ON l.id = d.license_id LEFT JOIN customers c ON c.id = l.customer_id
+            WHERE d.id = ?
+        """, (task["device_id"],)).fetchone()
     if not device:
         _finish_task(task["id"], "failed", error="Dispositivo removido")
+        return
+    if device.get("status") == "disabled" or device.get("license_status") != "active" or parse_dt(device["license_expires_at"]) <= now() or device.get("customer_status") not in {None, "active"}:
+        _finish_task(task["id"], "failed", error="Licença/cliente inativo no momento da execução")
         return
     payload = json.loads(task["payload_json"] or "{}")
     provider_name = (task.get("provider") or device.get("provider") or "simulated").lower()
     try:
         provider = get_provider(provider_name)
         if task["task_type"] == "wait":
-            seconds = min(float(payload.get("seconds", 5)), 3600)
-            if provider_name != "simulated" or os.getenv("DROIDPULSE_SIMULATION_FAST", "1") != "1":
+            seconds = min(float(payload.get("seconds", 5)), 30)
+            if provider_name != "simulated":
                 time.sleep(seconds)
             result = provider.execute(device, "wait", payload)
         elif task["task_type"] == "tiktok_routine":
             steps = []
             opened = provider.execute(device, "open_app", {"package_name": TIKTOK_PACKAGE})
             steps.append({"step": "open_tiktok", "status": opened.status, "external_task_id": opened.external_task_id})
-            repetitions = int(payload.get("repetitions", 5))
-            interval = float(payload.get("interval_seconds", 8))
+            repetitions = min(int(payload.get("repetitions", 5)), 20)
+            interval = min(float(payload.get("interval_seconds", 8)), 15)
             for index in range(repetitions):
                 if provider_name != "simulated":
                     time.sleep(max(2.1, interval))
@@ -2283,7 +2789,7 @@ def execute_task(task: dict) -> None:
         _finish_task(
             task["id"],
             result.status,
-            result={"simulated": result.simulated, "message": result.message, "provider_response": result.raw},
+            result={"simulated": result.simulated, "message": result.message, "provider_response": None},
             external_id=result.external_task_id,
         )
         if task["task_type"] == "device_start" and result.status in {"completed", "submitted"}:
@@ -2293,7 +2799,7 @@ def execute_task(task: dict) -> None:
         elif result.status == "completed":
             _set_device_status(device["id"], "running")
     except Exception as exc:
-        _finish_task(task["id"], "failed", error=str(exc))
+        _finish_task(task["id"], "failed", error="Falha do provedor; detalhes omitidos por segurança")
         if task["task_type"] in {"device_start", "device_stop"}:
             _set_device_status(device["id"], "error")
 
@@ -2305,16 +2811,18 @@ def process_next_task() -> bool:
         submitted = conn.execute(
             "SELECT * FROM tasks WHERE status = 'submitted' AND external_task_id IS NOT NULL ORDER BY updated_at, id LIMIT 1"
         ).fetchone()
+    if submitted and parse_dt(submitted["updated_at"]) > now() - timedelta(seconds=10):
+        submitted = None
     if submitted:
         try:
             result = get_provider(submitted["provider"]).poll(str(submitted["external_task_id"]))
             if result.status == "completed":
-                _finish_task(submitted["id"], "completed", {"simulated": result.simulated, "message": result.message, "provider_response": result.raw}, external_id=result.external_task_id)
+                _finish_task(submitted["id"], "completed", {"simulated": result.simulated, "message": result.message, "provider_response": None}, external_id=result.external_task_id)
             else:
                 with db() as conn:
                     conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (iso(now()), submitted["id"]))
         except Exception as exc:
-            _finish_task(submitted["id"], "failed", error=str(exc))
+            _finish_task(submitted["id"], "failed", error="Falha do provedor; detalhes omitidos por segurança")
         return True
 
     with db() as conn:

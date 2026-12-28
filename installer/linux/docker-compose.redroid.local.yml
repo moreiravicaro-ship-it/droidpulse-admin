@@ -37,6 +37,11 @@ services:
           cpus: "2.0"
           memory: 3G
     restart: unless-stopped
+    networks: [redroid-net]
+
+networks:
+  redroid-net:
+    internal: true
 
 volumes:
   redroid-1-data:

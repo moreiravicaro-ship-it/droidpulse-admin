@@ -368,7 +368,7 @@ export function AdminSupport({ adminToken, onOpenOrders }: { adminToken: string 
                 </a>
               )}
               {support?.url && (
-                <a href={support.url} target="_blank" rel="noreferrer" className="dp-btn-ghost">
+                <a href={support.url.startsWith("https://") ? support.url : "#"} target="_blank" rel="noreferrer" className="dp-btn-ghost">
                   <LifeBuoy aria-hidden="true" className="h-4 w-4" />
                   URL de suporte
                 </a>

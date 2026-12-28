@@ -1,7 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
+import { createJSONStorage, persist } from 'zustand/middleware';
 import axios from 'axios';
 
 export interface License {
@@ -79,7 +79,7 @@ interface AuthState {
   isLoading: boolean;
   error: string | null;
 
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, totpCode?: string) => Promise<void>;
   logout: () => void;
   fetchLicense: () => Promise<void>;
   fetchLicenses: () => Promise<void>;
@@ -152,10 +152,10 @@ export const useAuthStore = create<AuthState>()(
       isLoading: true,
       error: null,
 
-      login: async (email: string, password: string) => {
+      login: async (email: string, password: string, totpCode?: string) => {
         set({ error: null });
         try {
-          const response = await api.post('/auth/login', { email, password });
+          const response = await api.post('/auth/login', { email, password, totp_code: totpCode || undefined });
           const token = response.data.access_token;
           set({ adminToken: token, isAuthenticated: true, isLoading: false });
           // Carrega dados iniciais
@@ -167,6 +167,8 @@ export const useAuthStore = create<AuthState>()(
       },
 
       logout: () => {
+        const token = get().adminToken;
+        if (token) void api.post('/auth/logout', undefined, { headers: { 'X-Admin-Token': token } }).catch(() => undefined);
         set({
           isAuthenticated: false,
           adminToken: null,
@@ -256,6 +258,7 @@ export const useAuthStore = create<AuthState>()(
     }),
     {
       name: 'droidpulse-auth',
+      storage: createJSONStorage(() => sessionStorage),
       partialize: (state) => ({
         adminToken: state.adminToken,
         isAuthenticated: state.isAuthenticated,

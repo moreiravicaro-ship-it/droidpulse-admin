@@ -20,6 +20,9 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import ipaddress
+import socket
+from urllib.parse import urlparse
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,6 +50,32 @@ def validate_package(package: str) -> str:
     return package
 
 
+def validate_public_https_url(url: str) -> str:
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in {None, 443}:
+        raise ProviderError("URL deve ser HTTPS pública, sem credenciais e na porta 443")
+    host = parsed.hostname.lower()
+    allowlist = {h.strip().lower() for h in os.getenv("DROIDPULSE_APK_HOST_ALLOWLIST", "").split(",") if h.strip()}
+    if allowlist and host not in allowlist:
+        raise ProviderError("Host do APK não está na allowlist configurada")
+    if host in {"localhost", "metadata.google.internal"} or host.endswith((".local", ".internal", ".lan")):
+        raise ProviderError("URL aponta para rede interna")
+    try:
+        addresses = {item[4][0] for item in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)}
+    except OSError as exc:
+        raise ProviderError("Não foi possível resolver o host do APK") from exc
+    for address in addresses:
+        ip = ipaddress.ip_address(address)
+        if not ip.is_global:
+            raise ProviderError("URL resolve para IP privado/reservado")
+    return parsed.geturl()
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        validate_public_https_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 class SimulatedProvider:
     name = "simulated"
 
@@ -56,6 +85,8 @@ class SimulatedProvider:
             validate_package(payload.get("package_name") or (TIKTOK_PACKAGE if task_type == "open_app" else ""))
         if task_type == "install_app" and not (payload.get("apk_url") or payload.get("package_name")):
             raise ProviderError("Informe package_name ou apk_url")
+        if payload.get("apk_url"):
+            validate_public_https_url(str(payload["apk_url"]))
         return ProviderResult(
             status="completed",
             external_task_id=f"sim-{device['id']}-{int(time.time() * 1000)}",
@@ -78,6 +109,10 @@ class VMOSProvider:
         self.timeout = float(os.getenv("VMOS_TIMEOUT_SECONDS", "30"))
         if not self.access_key or not self.secret_key:
             raise ProviderError("VMOS_ACCESS_KEY/VMOS_SECRET_KEY não configuradas")
+        parsed = urlparse(self.base_url)
+        allowed = {h.strip().lower() for h in os.getenv("VMOS_HOST_ALLOWLIST", "api.vmoscloud.com").split(",") if h.strip()}
+        if parsed.scheme != "https" or parsed.hostname not in allowed:
+            raise ProviderError("VMOS_BASE_URL deve ser HTTPS e estar na allowlist")
 
     def _post(self, path: str, payload: dict) -> dict:
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
@@ -132,8 +167,7 @@ class VMOSProvider:
                     "Na VMOS, instalar por nome de pacote exige uma URL de APK confiável (apk_url). "
                     "Não fingimos download da Play Store sem essa URL."
                 )
-            if not apk_url.startswith("https://"):
-                raise ProviderError("apk_url deve ser HTTPS")
+            apk_url = validate_public_https_url(apk_url)
             data = self._post(
                 "/vcpcloud/api/padApi/uploadFileV3",
                 {
@@ -218,8 +252,17 @@ class RedroidADBProvider:
         target = (device.get("external_device_id") or "").strip()
         if not target and self.default_host:
             target = f"{self.default_host}:{int(device.get('adb_port') or 5555)}"
-        if not re.match(r"^[A-Za-z0-9_.-]+:[0-9]{1,5}$", target):
+        match = re.match(r"^([A-Za-z0-9_.-]+):([0-9]{1,5})$", target)
+        if not match or not (1 <= int(match.group(2)) <= 65535):
             raise ProviderError("external_device_id do redroid deve ser host:porta ADB (rede privada)")
+        host = match.group(1)
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_global:
+                raise ProviderError("ADB redroid não pode apontar para IP público")
+        except ValueError:
+            if "." in host and not host.endswith((".local", ".internal", ".lan")):
+                raise ProviderError("ADB redroid deve usar hostname interno/VPN")
         return target
 
     def _run(self, args: list[str], timeout: float | None = None) -> str:
@@ -251,14 +294,26 @@ class RedroidADBProvider:
         if task_type == "install_app":
             package = validate_package(payload.get("package_name") or "")
             apk_url = (payload.get("apk_url") or "").strip()
-            if not apk_url.startswith("https://"):
-                raise ProviderError("No redroid, instalar exige apk_url HTTPS confiável; nome de pacote sozinho não baixa da Play Store.")
+            apk_url = validate_public_https_url(apk_url)
             self._run(["connect", target], timeout=20)
             with tempfile.NamedTemporaryFile(suffix=".apk") as tmp:
                 request = urllib.request.Request(apk_url, headers={"User-Agent": "DroidPulse/8.1"})
+                max_bytes = int(os.getenv("DROIDPULSE_MAX_APK_BYTES", str(500 * 1024 * 1024)))
                 try:
-                    with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                        shutil.copyfileobj(response, tmp, length=1024 * 1024)
+                    opener = urllib.request.build_opener(_SafeRedirectHandler())
+                    with opener.open(request, timeout=self.timeout) as response:
+                        validate_public_https_url(response.geturl())
+                        total = 0
+                        while chunk := response.read(1024 * 1024):
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise ProviderError("APK excede o tamanho máximo permitido")
+                            tmp.write(chunk)
+                    tmp.seek(0)
+                    if tmp.read(2) != b"PK":
+                        raise ProviderError("Arquivo baixado não parece um APK/ZIP válido")
+                except ProviderError:
+                    raise
                 except Exception as exc:
                     raise ProviderError(f"Falha ao baixar APK: {exc}") from exc
                 tmp.flush()

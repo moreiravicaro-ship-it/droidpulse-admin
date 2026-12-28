@@ -9,3 +9,11 @@ backend/tests/__pycache__
 backend/*.db
 backend/tests/*.db
 tsconfig.tsbuildinfo
+
+.env.*
+!.env.example
+*.dump*
+*.sql
+backups
+installer
+SECURITY.md
