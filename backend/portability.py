@@ -198,8 +198,12 @@ def validate_environment(env: Mapping[str, str] | None = None) -> dict:
         ("DROIDPULSE_PUBLIC_APP_URL", "portal"),
         ("DROIDPULSE_PUBLIC_ADMIN_URL", "admin"),
     ):
-        if public_urls.get(name) and cors and public_urls[name] not in cors:
-            warnings.append(f"DROIDPULSE_CORS_ORIGINS não contém a URL pública do {cors_name}")
+        public_url = public_urls.get(name)
+        if public_url and cors:
+            parsed = urlparse(public_url)
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            if origin not in cors:
+                warnings.append(f"DROIDPULSE_CORS_ORIGINS não contém a URL pública do {cors_name}")
 
     secret_key = _value(values, "DROIDPULSE_SECRET_KEY")
     if secret_key:

@@ -69,6 +69,37 @@ def test_config_validation_rejects_unsafe_production_without_leaking_values():
     assert "internal-token-for-tests" not in rendered
 
 
+def test_public_app_path_uses_its_origin_for_cors():
+    env = production_env()
+    env["DROIDPULSE_PUBLIC_APP_URL"] = "https://admin.droidpulse.com.br/cliente"
+    report = validate_environment(env)
+    assert report["valid"], report
+    assert not any("URL pública do portal" in warning for warning in report["warnings"])
+
+
+def test_postgres_cursor_does_not_return_id_for_schema_migrations():
+    class FakeRaw:
+        def __init__(self):
+            self.statement = ""
+            self.lastrowid = None
+
+        def execute(self, statement, params):
+            self.statement = statement
+
+        def fetchone(self):
+            return {"id": 9}
+
+    raw = FakeRaw()
+    cursor = api.Cursor(raw, postgres=True)
+    cursor.execute("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)", (1, "base", "now"))
+    assert "RETURNING" not in raw.statement
+    assert cursor.lastrowid is None
+
+    cursor.execute("INSERT INTO customers (email) VALUES (?)", ("cliente@example.com",))
+    assert raw.statement.endswith("RETURNING id")
+    assert cursor.lastrowid == 9
+
+
 def test_inventory_never_contains_values():
     env = production_env()
     rendered = str(inventory_report(env))

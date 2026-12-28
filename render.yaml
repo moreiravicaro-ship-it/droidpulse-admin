@@ -13,13 +13,13 @@ services:
       - key: DROIDPULSE_ENV
         value: production
       - key: DROIDPULSE_STRICT_CONFIG
-        value: "0" # ligar após Neon + chaves configuradas
+        value: "1"
       - key: DROIDPULSE_INLINE_WORKER
         value: "1"
       - key: DROIDPULSE_TRUST_PROXY
         value: "1"
       - key: DROIDPULSE_REQUIRE_FIELD_ENCRYPTION
-        value: "0" # ligar após DROIDPULSE_SECRET_KEY configurada
+        value: "1"
       - key: DROIDPULSE_PROVIDER
         value: local
       - key: DATABASE_URL

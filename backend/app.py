@@ -84,15 +84,19 @@ class Cursor:
         self.lastrowid: int | None = None
         self._rows: list[dict] | None = None
 
+    _TABLES_WITHOUT_ID = {"schema_migrations"}
+
     def execute(self, sql: str, params: tuple = ()) -> "Cursor":
         statement = sql.strip()
+        insert_match = re.match(r"INSERT\s+INTO\s+([A-Za-z_][A-Za-z0-9_]*)", statement, re.IGNORECASE)
+        returns_id = bool(insert_match and insert_match.group(1).lower() not in self._TABLES_WITHOUT_ID)
         if self.postgres:
             statement = statement.replace("?", "%s")
-            if statement.upper().startswith("INSERT INTO") and "RETURNING" not in statement.upper():
+            if returns_id and "RETURNING" not in statement.upper():
                 statement += " RETURNING id"
         self.raw.execute(statement, params)
         self._rows = None
-        if self.postgres and statement.upper().startswith("INSERT INTO"):
+        if self.postgres and returns_id:
             row = self.raw.fetchone()
             self.lastrowid = int(row["id"]) if row else None
             self._rows = []
