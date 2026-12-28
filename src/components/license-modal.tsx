@@ -39,9 +39,9 @@ export function LicenseModal({ onClose, onSuccess }: LicenseModalProps) {
   ];
 
   const plans = [
-    { devices: 2, name: 'Starter', price: 97, description: 'Autônomos / Criadores' },
-    { devices: 5, name: 'Pro', price: 197, description: 'Gestores / Lojas' },
-    { devices: 15, name: 'Agency', price: 497, description: 'Agências / QA Mobile' },
+    { devices: 2, name: 'Starter', price: 129, description: 'Autônomos / Criadores' },
+    { devices: 5, name: 'Pro', price: 299, description: 'Gestores / Lojas' },
+    { devices: 15, name: 'Agency', price: 799, description: 'Agências / QA Mobile' },
   ];
 
   const handleSubmit = async (e: React.FormEvent) => {

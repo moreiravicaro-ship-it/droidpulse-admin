@@ -218,7 +218,7 @@ def stats() -> dict:
         shifts = conn.execute("SELECT * FROM shifts").fetchall()
     current = now()
     active_licenses = [row for row in licenses if datetime.fromisoformat(row["expires_at"]) > current and row["status"] == "active"]
-    price_by_devices = {2: 97, 5: 197, 15: 497}
+    price_by_devices = {2: 129, 5: 299, 15: 799}
     revenue = sum(price_by_devices.get(row["max_devices"], row["max_devices"] * 35) for row in active_licenses)
     today = current.date().isoformat()
     return {

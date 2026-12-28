@@ -68,7 +68,7 @@ def test_license_devices_and_shifts_flow():
     stats = client.get("/admin/stats", headers=headers).json()
     assert stats["active_licenses"] == 1
     assert stats["total_devices"] == 2
-    assert stats["revenue_estimate_monthly"] == 97
+    assert stats["revenue_estimate_monthly"] == 129
 
 
 def test_email_password_login():
