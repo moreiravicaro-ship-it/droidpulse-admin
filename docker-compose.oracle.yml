@@ -1,0 +1,25 @@
+# Override Oracle Cloud Always Free (ARM64) ou outro host ARM64.
+# Combine com docker-compose.yml e, se quiser banco local, local-db.yml.
+# As imagens base Node/Python/Postgres/Caddy são multi-arch; o build deve
+# acontecer no host ARM ou com buildx --platform linux/arm64.
+
+services:
+  backend:
+    platform: linux/arm64
+    mem_limit: 768m
+    cpus: 1.0
+
+  worker:
+    platform: linux/arm64
+    mem_limit: 512m
+    cpus: 0.5
+
+  frontend:
+    platform: linux/arm64
+    mem_limit: 768m
+    cpus: 1.0
+
+  caddy:
+    platform: linux/arm64
+    mem_limit: 256m
+    cpus: 0.5

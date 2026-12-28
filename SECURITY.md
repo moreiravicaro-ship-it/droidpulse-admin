@@ -209,3 +209,20 @@ de produção sem snapshot e plano de retorno.
 - Incidente no PC (roubo/vazamento): revogue o nó no admin imediatamente,
   gere novo pareamento em hardware limpo e trate contas logadas nos Androids
   como comprometidas até troca de senha/2FA pelo cliente.
+
+
+## Migração segura entre provedores
+
+Siga [MIGRACAO.md](MIGRACAO.md). Pontos de segurança do cutover:
+
+- Mantenha iguais `DROIDPULSE_SESSION_SIGNING_KEY` e `DROIDPULSE_SECRET_KEY`
+  para preservar sessões e campos cifrados; rotação é operação separada.
+- Inventário de variáveis nunca imprime valores (`ops/env_inventory.py`).
+- Bundle de dados e dump contêm dados pessoais: cifrar, checksum, acesso
+  mínimo, apagar cópias temporárias e nunca commitar.
+- Congele escrita na janela, faça backup final, restaure em destino isolado,
+  confira contagens e só então troque DNS com TTL baixo e rollback ensaiado.
+- Farm nodes não precisam de novo pareamento se banco e chaves forem os
+  mesmos; revogue imediatamente qualquer nó cuja cópia do banco/token vaze.
+- `DROIDPULSE_STRICT_CONFIG=1`, `/ready` verde e smoke pós-cutover são
+  critérios mínimos antes de liberar clientes no novo provedor.

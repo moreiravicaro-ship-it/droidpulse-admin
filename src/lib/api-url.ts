@@ -1,4 +1,9 @@
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
+// Padrão portátil: mesma origem. O servidor Next reescreve /api-proxy
+// para DROIDPULSE_API_UPSTREAM_URL em runtime, sem rebuild por provedor.
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || '/api-proxy').replace(/\/$/, '');
+export const PUBLIC_SITE_URL = process.env.NEXT_PUBLIC_SITE_URL?.trim().replace(/\/$/, '') || '';
+export const PUBLIC_APP_URL = process.env.NEXT_PUBLIC_APP_URL?.trim().replace(/\/$/, '') || '';
+export const PUBLIC_ADMIN_URL = process.env.NEXT_PUBLIC_ADMIN_URL?.trim().replace(/\/$/, '') || '';
 
 /**
  * Instruções de pagamento/suporte vindas do ambiente. Nada é inventado:

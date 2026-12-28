@@ -76,3 +76,7 @@ local-farm/agent-state.json
 
 __pycache__/
 *.pyc
+droidpulse-bundle*.json
+*-bundle.json
+*.dump.enc.sha256
+backups/

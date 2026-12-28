@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
-const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+const apiUrl = process.env.NEXT_PUBLIC_API_URL || '/api-proxy';
+const apiUpstream = (process.env.DROIDPULSE_API_UPSTREAM_URL || (apiUrl.startsWith('http') ? apiUrl : 'http://localhost:8000')).replace(/\/$/, '');
 let apiOrigin = 'http://localhost:8000';
 try { apiOrigin = new URL(apiUrl).origin; } catch {}
 const isProd = process.env.NODE_ENV === 'production';
@@ -38,6 +39,9 @@ const nextConfig = {
       { source: '/', headers: [{ key: 'Cache-Control', value: 'no-store, private' }] },
       { source: '/cliente', headers: [{ key: 'Cache-Control', value: 'no-store, private' }] },
     ];
+  },
+  async rewrites() {
+    return [{ source: '/api-proxy/:path*', destination: `${apiUpstream}/:path*` }];
   },
   experimental: { optimizePackageImports: ['lucide-react', 'recharts'] },
 };

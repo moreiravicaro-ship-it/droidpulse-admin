@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import axios from 'axios';
+import { API_URL } from '@/lib/api-url';
 
 export interface License {
   id: number;
@@ -102,8 +103,6 @@ interface CreateLicenseData {
   base_lat: number;
   base_lon: number;
 }
-
-const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/$/, '');
 
 function extractItems<T>(data: any): T[] {
   if (Array.isArray(data)) return data;

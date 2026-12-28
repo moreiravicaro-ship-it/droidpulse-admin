@@ -1,4 +1,4 @@
-{$PANEL_DOMAIN} {
+{$APP_DOMAIN:app.invalid}, {$PANEL_DOMAIN:admin.invalid} {
     encode zstd gzip
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -10,7 +10,7 @@
     reverse_proxy frontend:3000
 }
 
-{$API_DOMAIN} {
+{$API_DOMAIN:api.invalid} {
     encode zstd gzip
     header {
         Strict-Transport-Security "max-age=31536000; includeSubDomains"

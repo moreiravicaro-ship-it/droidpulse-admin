@@ -1,0 +1,87 @@
+# Modelo Cloud Run da API. Substitua PROJECT/REGION/IMAGE e crie os segredos
+# no Secret Manager antes de aplicar. Nenhum valor secreto fica neste arquivo.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: droidpulse-api
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "3"
+        run.googleapis.com/cpu-throttling: "true"
+    spec:
+      containerConcurrency: 40
+      timeoutSeconds: 60
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT/droidpulse/api:TAG
+          ports:
+            - containerPort: 8000
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+          env:
+            - name: DROIDPULSE_ENV
+              value: production
+            - name: DROIDPULSE_STRICT_CONFIG
+              value: "1"
+            - name: DROIDPULSE_INLINE_WORKER
+              value: "0"
+            - name: DROIDPULSE_TRUST_PROXY
+              value: "1"
+            - name: DROIDPULSE_REQUIRE_FIELD_ENCRYPTION
+              value: "1"
+            - name: DROIDPULSE_PROVIDER
+              value: local
+            - name: DROIDPULSE_CORS_ORIGINS
+              value: https://app.droidpulse.com.br,https://admin.droidpulse.com.br
+            - name: DROIDPULSE_PUBLIC_SITE_URL
+              value: https://droidpulse.com.br
+            - name: DROIDPULSE_PUBLIC_APP_URL
+              value: https://app.droidpulse.com.br
+            - name: DROIDPULSE_PUBLIC_ADMIN_URL
+              value: https://admin.droidpulse.com.br
+            - name: DROIDPULSE_PUBLIC_API_URL
+              value: https://api.droidpulse.com.br
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: droidpulse-database-url
+                  key: latest
+            - name: DROIDPULSE_ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: droidpulse-admin-email
+                  key: latest
+            - name: DROIDPULSE_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: droidpulse-admin-password
+                  key: latest
+            - name: DROIDPULSE_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: droidpulse-admin-token
+                  key: latest
+            - name: DROIDPULSE_SESSION_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: droidpulse-session-signing-key
+                  key: latest
+            - name: DROIDPULSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: droidpulse-secret-key
+                  key: latest

@@ -21,8 +21,10 @@ from pydantic import BaseModel, EmailStr, Field
 
 try:
     from providers import ProviderError, TIKTOK_PACKAGE, get_provider, validate_package, validate_public_https_url
+    from portability import APP_VERSION, SCHEMA_VERSION, validate_environment
 except ImportError:  # pragma: no cover - execução como pacote
     from backend.providers import ProviderError, TIKTOK_PACKAGE, get_provider, validate_package, validate_public_https_url
+    from backend.portability import APP_VERSION, SCHEMA_VERSION, validate_environment
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.getenv("DROIDPULSE_DB_PATH", BASE_DIR / "droidpulse.db"))
@@ -54,6 +56,10 @@ TASK_TYPES = {"install_app", "open_app", "swipe", "tap", "wait", "tiktok_routine
 FARM_NODE_TOKEN_TTL_DAYS = int(os.getenv("DROIDPULSE_FARM_NODE_TOKEN_TTL_DAYS", "90"))
 FARM_PAIRING_TTL_MINUTES = int(os.getenv("DROIDPULSE_FARM_PAIRING_TTL_MINUTES", "15"))
 FARM_TASK_LEASE_SECONDS = int(os.getenv("DROIDPULSE_FARM_TASK_LEASE_SECONDS", "180"))
+CONFIG_REPORT = validate_environment()
+PUBLIC_URLS = CONFIG_REPORT["public_urls"]
+if CONFIG_REPORT["strict"] and CONFIG_REPORT["errors"]:
+    raise RuntimeError("Configuração inválida: " + "; ".join(CONFIG_REPORT["errors"]))
 
 
 def now() -> datetime:
@@ -430,6 +436,19 @@ def _init_db_once() -> None:
             _add_column(conn, "tasks", column, definition)
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_farm_slot ON devices(farm_node_id, local_slot) WHERE farm_node_id IS NOT NULL AND local_slot IS NOT NULL")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_farm_queue ON tasks(provider, farm_node_id, status, id)")
+        # Registro versionado e idempotente. Novas migrações devem ser
+        # aditivas/compatíveis durante a janela de cutover e só remover
+        # colunas depois que o rollback não for mais necessário.
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations "
+            "(version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
+        )
+        existing = conn.execute("SELECT version FROM schema_migrations WHERE version = ?", (SCHEMA_VERSION,)).fetchone()
+        if not existing:
+            conn.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+                (SCHEMA_VERSION, "portable-baseline", iso(now())),
+            )
 
 
 @asynccontextmanager
@@ -441,7 +460,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="DroidPulse API", version="8.2.0-security", lifespan=lifespan,
+    title="DroidPulse API", version=APP_VERSION, lifespan=lifespan,
     docs_url="/docs" if os.getenv("DROIDPULSE_ENABLE_DOCS") == "1" else None,
     redoc_url=None, openapi_url="/openapi.json" if os.getenv("DROIDPULSE_ENABLE_DOCS") == "1" else None,
 )
@@ -951,13 +970,46 @@ def enqueue_task(conn: Connection, customer_id: int | None, device: dict, task_t
 
 @app.get("/health")
 def health() -> dict:
-    init_db()
+    """Liveness: processo vivo; não depende de banco/provedor."""
     return {
         "status": "ok",
         "service": "droidpulse-api",
-        "version": "8.2.0-security",
+        "version": APP_VERSION,
+        "schema_version": SCHEMA_VERSION,
         "simulated": PROVIDER_MODE == "simulated",
     }
+
+
+@app.get("/ready")
+def readiness() -> JSONResponse:
+    """Readiness para cutover: banco, schema e configuração, sem segredos."""
+    checks = {"database": False, "schema": False, "configuration": not CONFIG_REPORT["errors"]}
+    schema_version = None
+    try:
+        init_db()
+        with db() as conn:
+            conn.execute("SELECT 1").fetchone()
+            checks["database"] = True
+            row = conn.execute("SELECT MAX(version) AS version FROM schema_migrations").fetchone()
+            schema_version = int(row["version"]) if row and row.get("version") is not None else None
+            checks["schema"] = schema_version == SCHEMA_VERSION
+    except Exception:
+        pass
+    ready = all(checks.values())
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={
+            "status": "ready" if ready else "not_ready",
+            "service": "droidpulse-api",
+            "version": APP_VERSION,
+            "schema_version": schema_version,
+            "expected_schema_version": SCHEMA_VERSION,
+            "database": CONFIG_REPORT["database"],
+            "checks": checks,
+            "configuration_errors": CONFIG_REPORT["errors"],
+            "configuration_warnings": CONFIG_REPORT["warnings"],
+        },
+    )
 
 
 @app.post("/auth/login")
@@ -1091,6 +1143,8 @@ def customer_me(customer: dict = Depends(require_customer)) -> dict:
         "support": support_config(),
         "provider_mode": PROVIDER_MODE,
         "simulated": PROVIDER_MODE == "simulated",
+        "public_urls": PUBLIC_URLS,
+        "schema_version": SCHEMA_VERSION,
     }
 
 
@@ -1420,6 +1474,8 @@ def public_config() -> dict:
         "support": support_config(),
         "provider_mode": PROVIDER_MODE,
         "simulated": PROVIDER_MODE == "simulated",
+        "public_urls": PUBLIC_URLS,
+        "schema_version": SCHEMA_VERSION,
     }
 
 
@@ -1758,6 +1814,8 @@ def customer_usage(customer: dict = Depends(require_customer)) -> dict:
         "support": support_config(),
         "provider_mode": PROVIDER_MODE,
         "simulated": PROVIDER_MODE == "simulated",
+        "public_urls": PUBLIC_URLS,
+        "schema_version": SCHEMA_VERSION,
     }
 
 
@@ -2472,6 +2530,8 @@ def admin_overview() -> dict:
         "support": support_config(),
         "provider_mode": PROVIDER_MODE,
         "simulated": PROVIDER_MODE == "simulated",
+        "public_urls": PUBLIC_URLS,
+        "schema_version": SCHEMA_VERSION,
     }
 
 

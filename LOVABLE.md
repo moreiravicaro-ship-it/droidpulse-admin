@@ -5,9 +5,9 @@
 | Endereço | Onde fica | Função |
 |---|---|---|
 | `droidpulse.com.br` e `www.droidpulse.com.br` | **Lovable** | Site público/vitrine: apresentação, planos, FAQ e botões |
-| `app.droidpulse.com.br` | Nuvem (VPS/Render) | Portal do cliente: cadastro, login, pedidos, aparelhos, suporte |
-| `admin.droidpulse.com.br` | Nuvem (VPS/Render) | Painel do operador |
-| `api.droidpulse.com.br` | Nuvem (VPS/Render) | Backend, banco de dados, licenças, fila de tarefas |
+| `app.droidpulse.com.br` | Nuvem portátil (Render/Oracle/Cloud Run/VPS) | Portal do cliente: cadastro, login, pedidos, aparelhos, suporte |
+| `admin.droidpulse.com.br` | Nuvem portátil (Render/Oracle/Cloud Run/VPS) | Painel do operador |
+| `api.droidpulse.com.br` | Nuvem portátil (Render/Oracle/Cloud Run/VPS) | Backend, banco de dados, licenças, fila de tarefas |
 | PC do operador (Ubuntu) | Casa/escritório | Agente local + Androids redroid, conexão **outbound-only** para a API |
 
 **Regra de ouro:** no Lovable **não** entram login, cadastro, senha, dados de
@@ -137,3 +137,12 @@ painel de DNS. **Nada aqui foi comprado ainda.**
 - [ ] Termos/Privacidade/Uso aceitável linkados para o portal.
 - [ ] SEO/Open Graph/lang pt-BR conferidos no celular e no desktop.
 - [ ] Domínio conectado e HTTPS válido na raiz e no `www`.
+
+
+## Trocar o provedor sem mexer na vitrine
+
+A vitrine no Lovable não muda quando app/API migram: os botões continuam para
+`app.droidpulse.com.br` e só os registros DNS de `app/admin/api` mudam.
+Procedimento completo, TTL, backup, cutover e rollback em
+[MIGRACAO.md](MIGRACAO.md). Nunca coloque no Lovable segredo, token, URL de
+banco, chave Pix ou dado de cliente para “facilitar” a migração.

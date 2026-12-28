@@ -1,0 +1,34 @@
+# Modelo Cloud Run do frontend. O navegador usa /api-proxy na mesma origem;
+# DROIDPULSE_API_UPSTREAM_URL pode mudar sem reconstruir a imagem.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: droidpulse-frontend
+  annotations:
+    run.googleapis.com/ingress: all
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "3"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 60
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT/droidpulse/frontend:TAG
+          ports:
+            - containerPort: 3000
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: DROIDPULSE_API_UPSTREAM_URL
+              value: https://api.droidpulse.com.br
