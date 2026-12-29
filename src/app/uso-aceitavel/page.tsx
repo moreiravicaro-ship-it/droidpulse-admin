@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { LegalSection, PublicShell } from '@/components/public-shell';
 
-export const metadata = { title: 'Uso aceitável — DroidPulse' };
+export const metadata = { title: 'Uso aceitável — DroidMalha' };
 
 export default function AcceptableUsePage() {
   return (

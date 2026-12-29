@@ -15,12 +15,12 @@ export function PublicShell({
     <div className="dp-shell flex min-h-screen flex-col">
       <header className="sticky top-0 z-40 border-b border-white/10 bg-dark-900/85 backdrop-blur">
         <div className="mx-auto flex min-h-16 max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <Link href="/planos" className="flex items-center gap-3" aria-label="DroidPulse — ir para planos">
+          <Link href="/planos" className="flex items-center gap-3" aria-label="DroidMalha — ir para planos">
             <span className="rounded-xl bg-primary-600/20 p-2 text-primary-300">
               <Smartphone aria-hidden="true" className="h-5 w-5" />
             </span>
             <span>
-              <span className="block text-lg font-bold leading-tight text-white">DroidPulse</span>
+              <span className="block text-lg font-bold leading-tight text-white">DroidMalha</span>
               <span className="block text-xs text-dark-400">Farm Android em casa</span>
             </span>
           </Link>
@@ -47,7 +47,7 @@ export function PublicShell({
       <footer className="border-t border-white/10">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-sm text-dark-400 sm:px-6">
           <p>
-            DroidPulse, um produto da <strong className="text-dark-200">IVC Informática</strong> — assistência técnica
+            DroidMalha, um produto da <strong className="text-dark-200">IVC Informática</strong> — assistência técnica
             em Santana de Parnaíba e região (área de atendimento, sem loja física). Contato:{' '}
             <a href="https://wa.me/5511950299838" className="underline-offset-4 hover:text-white hover:underline">WhatsApp (11) 95029-9838</a>{' '}
             ·{' '}

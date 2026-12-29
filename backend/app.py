@@ -487,7 +487,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="DroidPulse API", version=APP_VERSION, lifespan=lifespan,
+    title="DroidMalha API", version=APP_VERSION, lifespan=lifespan,
     docs_url="/docs" if os.getenv("DROIDPULSE_ENABLE_DOCS") == "1" else None,
     redoc_url=None, openapi_url="/openapi.json" if os.getenv("DROIDPULSE_ENABLE_DOCS") == "1" else None,
 )
@@ -1429,7 +1429,7 @@ def pix_copy_paste(order: dict, config: dict) -> str | None:
         + _emv("53", "986")
         + _emv("54", amount)
         + _emv("58", "BR")
-        + _emv("59", _pix_ascii(config["recipient_name"] or "DroidPulse", 25))
+        + _emv("59", _pix_ascii(config["recipient_name"] or "DroidMalha", 25))
         + _emv("60", _pix_ascii(config["city"] or "Sao Paulo", 15))
         + _emv("62", _emv("05", txid))
         + "6304"
@@ -1490,7 +1490,7 @@ def effective_order_status(row: dict) -> str:
 
 SUPPLIER = {
     "name": "IVC Informática",
-    "product": "DroidPulse, um produto da IVC Informática",
+    "product": "DroidMalha, um produto da IVC Informática",
     "area": "Santana de Parnaíba e região",
     "email": "ivcinformatica2026@gmail.com",
     "whatsapp": "(11) 95029-9838",
@@ -1869,7 +1869,7 @@ def _new_totp_setup(account_label: str) -> tuple[str, str]:
     if not _secret_keys():
         raise HTTPException(status_code=503, detail="Defina DROIDPULSE_SECRET_KEY antes de ativar 2FA")
     secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
-    uri = f"otpauth://totp/DroidPulse:{account_label}?secret={secret}&issuer=DroidPulse&digits=6&period=30"
+    uri = f"otpauth://totp/DroidMalha:{account_label}?secret={secret}&issuer=DroidMalha&digits=6&period=30"
     return secret, uri
 
 @app.post("/customer/2fa/setup")
@@ -1996,7 +1996,7 @@ def customer_email_verification_request(request: Request, customer: dict = Depen
         audit(conn, "customer", customer["id"], "customer.email_verification_requested", "customer", int(customer["id"]), {})
     sent = False
     try:
-        sent = _send_email(customer["email"], "Código de verificação DroidPulse", f"Seu código de verificação é {code}. Ele vale por 30 minutos. Se não foi você, ignore esta mensagem.")
+        sent = _send_email(customer["email"], "Código de verificação DroidMalha", f"Seu código de verificação é {code}. Ele vale por 30 minutos. Se não foi você, ignore esta mensagem.")
     except Exception:
         sent = False
     if sent:
@@ -3750,7 +3750,7 @@ def send_alerts(snapshot: dict) -> dict:
     key = hashlib.sha256("|".join(alerts).encode()).hexdigest()[:16]
     if _alert_already_sent(key):
         return {"sent": False, "reason": "deduplicado_6h"}
-    text = "DroidPulse — atenção:\n- " + "\n- ".join(alerts) + f"\nVerificado em {snapshot['checked_at']}."
+    text = "DroidMalha — atenção:\n- " + "\n- ".join(alerts) + f"\nVerificado em {snapshot['checked_at']}."
     delivered = []
     webhook = _env("DROIDPULSE_ALERT_WEBHOOK_URL", "ALERT_WEBHOOK_URL")
     if webhook.startswith("https://"):
@@ -3765,7 +3765,7 @@ def send_alerts(snapshot: dict) -> dict:
     admin_email = _env("DROIDPULSE_ALERT_EMAIL") or ADMIN_EMAIL
     if admin_email:
         try:
-            if _send_email(admin_email, "DroidPulse: alerta de monitoramento", text):
+            if _send_email(admin_email, "DroidMalha: alerta de monitoramento", text):
                 delivered.append("email")
         except Exception:
             pass
@@ -3800,8 +3800,8 @@ def send_due_notices() -> dict:
         delivered = False
         try:
             delivered = _send_email(
-                row["customer_email"], "Sua assinatura DroidPulse está vencendo",
-                f"{notice['message']}\n\nRenove pelo portal ou fale com o suporte: WhatsApp (11) 95029-9838 / ivcinformatica2026@gmail.com.\nDroidPulse, um produto da IVC Informática.")
+                row["customer_email"], "Sua assinatura DroidMalha está vencendo",
+                f"{notice['message']}\n\nRenove pelo portal ou fale com o suporte: WhatsApp (11) 95029-9838 / ivcinformatica2026@gmail.com.\nDroidMalha, um produto da IVC Informática.")
         except Exception:
             delivered = False
         with db() as conn:

@@ -112,7 +112,7 @@ export function Dashboard() {
                 <Smartphone aria-hidden="true" className="h-5 w-5" />
               </span>
               <div>
-                <h1 className="text-lg font-bold leading-tight text-white">DroidPulse</h1>
+                <h1 className="text-lg font-bold leading-tight text-white">DroidMalha</h1>
                 <p className="text-xs text-dark-400">Farm Android em casa · painel admin</p>
               </div>
             </div>

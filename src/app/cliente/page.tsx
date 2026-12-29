@@ -327,7 +327,7 @@ export default function CustomerPage() {
             <span className="inline-flex rounded-2xl bg-primary-600/20 p-3">
               <Smartphone aria-hidden="true" className="h-9 w-9 text-primary-300" />
             </span>
-            <h1 className="mt-4 text-3xl font-bold tracking-tight text-white">DroidPulse Cliente</h1>
+            <h1 className="mt-4 text-3xl font-bold tracking-tight text-white">DroidMalha Cliente</h1>
             <p className="mt-2 text-dark-300">
               Controle seus celulares Android da farm: inicie, pare e envie tarefas.
             </p>

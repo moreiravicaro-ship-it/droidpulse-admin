@@ -6,7 +6,7 @@ import { Providers } from './providers';
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' });
 
 export const metadata: Metadata = {
-  title: 'DroidPulse — Farm Android',
+  title: 'DroidMalha — Farm Android',
   description: 'Painel da farm Android em casa e portal do cliente: aparelhos, licenças, tarefas e status do provedor.',
   keywords: ['android', 'device-farm', 'redroid', 'vmos', 'tiktok'],
 };

@@ -1,6 +1,6 @@
 import { LegalSection, PublicShell } from '@/components/public-shell';
 
-export const metadata = { title: 'Privacidade — DroidPulse' };
+export const metadata = { title: 'Privacidade — DroidMalha' };
 
 export default function PrivacyPage() {
   return (

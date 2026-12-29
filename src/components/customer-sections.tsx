@@ -692,7 +692,7 @@ export function ProfileSection({
     const blob = new Blob([JSON.stringify(r.data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = 'droidpulse-meus-dados.json'; a.click();
+    a.href = url; a.download = 'droidmalha-meus-dados.json'; a.click();
     URL.revokeObjectURL(url);
     setMessage('Arquivo com seus dados baixado (JSON).');
   }, 'Não foi possível exportar seus dados.');

@@ -39,7 +39,7 @@ export function LoginForm({ onLogin }: LoginFormProps) {
             <div className="inline-flex items-center justify-center rounded-2xl bg-primary-600/20 p-3">
               <Smartphone aria-hidden="true" className="h-8 w-8 text-primary-300" />
             </div>
-            <h1 className="mt-5 text-3xl font-bold tracking-tight text-white">DroidPulse</h1>
+            <h1 className="mt-5 text-3xl font-bold tracking-tight text-white">DroidMalha</h1>
             <p className="mt-2 max-w-md leading-relaxed text-dark-300">
               Farm Android em casa: aparelhos, licenças e tarefas em um só painel, com o status do provedor
               (simulado, VMOS ou redroid) sempre visível.

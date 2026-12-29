@@ -1,18 +1,18 @@
 import Link from 'next/link';
 import { LegalSection, PublicShell } from '@/components/public-shell';
 
-export const metadata = { title: 'Termos de uso — DroidPulse' };
+export const metadata = { title: 'Termos de uso — DroidMalha' };
 
 export default function TermsPage() {
   return (
     <PublicShell
       title="Termos de uso"
-      intro="Resumo simples e direto do serviço DroidPulse. Ao criar conta ou assinar um plano, você concorda com estes termos e com o uso aceitável."
+      intro="Resumo simples e direto do serviço DroidMalha. Ao criar conta ou assinar um plano, você concorda com estes termos e com o uso aceitável."
     >
       <div className="space-y-5">
         <LegalSection title="1. O que é o serviço">
           <p>
-            O DroidPulse disponibiliza aparelhos Android operados a partir de uma farm caseira (hardware do
+            O DroidMalha disponibiliza aparelhos Android operados a partir de uma farm caseira (hardware do
             administrador, em residência), acessíveis pelo portal do cliente para iniciar/parar aparelhos e enviar
             tarefas, como abrir aplicativos e rolar a tela. O provedor pode ser simulado, VMOS ou redroid local; o
             portal sempre indica qual está ativo.
@@ -83,7 +83,7 @@ export default function TermsPage() {
 
         <LegalSection title="6. Quem fornece o serviço">
           <p>
-            O DroidPulse é um produto da <strong>IVC Informática</strong>, assistência técnica com atendimento em
+            O DroidMalha é um produto da <strong>IVC Informática</strong>, assistência técnica com atendimento em
             Santana de Parnaíba e região (empresa de área de atendimento, sem loja física). Contato formal:
             WhatsApp (11) 95029-9838 e e-mail ivcinformatica2026@gmail.com. Estes termos não substituem os
             direitos garantidos pelo Código de Defesa do Consumidor.
