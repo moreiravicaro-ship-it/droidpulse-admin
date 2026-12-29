@@ -1,7 +1,6 @@
 'use client';
 
 import { create } from 'zustand';
-import { createJSONStorage, persist } from 'zustand/middleware';
 import axios from 'axios';
 import { API_URL } from '@/lib/api-url';
 
@@ -122,13 +121,7 @@ const api = axios.create({
   headers: { 'Content-Type': 'application/json' },
 });
 
-api.interceptors.request.use((config) => {
-  const token = useAuthStore.getState().adminToken;
-  if (token) {
-    config.headers['X-Admin-Token'] = token;
-  }
-  return config;
-});
+// Sem header de token: a sessão vai no cookie httpOnly (mesma origem).
 
 api.interceptors.response.use(
   (response) => response,
@@ -139,7 +132,6 @@ api.interceptors.response.use(
 );
 
 export const useAuthStore = create<AuthState>()(
-  persist(
     (set, get) => ({
       isAuthenticated: false,
       adminToken: null,
@@ -154,9 +146,8 @@ export const useAuthStore = create<AuthState>()(
       login: async (email: string, password: string, totpCode?: string) => {
         set({ error: null });
         try {
-          const response = await api.post('/auth/login', { email, password, totp_code: totpCode || undefined });
-          const token = response.data.access_token;
-          set({ adminToken: token, isAuthenticated: true, isLoading: false });
+          await api.post('/auth/login', { email, password, totp_code: totpCode || undefined });
+          set({ adminToken: null, isAuthenticated: true, isLoading: false });
           // Carrega dados iniciais
           await get().refreshAll();
         } catch (error: any) {
@@ -166,8 +157,7 @@ export const useAuthStore = create<AuthState>()(
       },
 
       logout: () => {
-        const token = get().adminToken;
-        if (token) void api.post('/auth/logout', undefined, { headers: { 'X-Admin-Token': token } }).catch(() => undefined);
+        void api.post('/auth/logout').catch(() => undefined);
         set({
           isAuthenticated: false,
           adminToken: null,
@@ -254,19 +244,14 @@ export const useAuthStore = create<AuthState>()(
         await api.delete(`/admin/devices/${deviceId}`);
         await Promise.all([get().fetchDevices(), get().fetchStats()]);
       },
-    }),
-    {
-      name: 'droidpulse-auth',
-      storage: createJSONStorage(() => sessionStorage),
-      partialize: (state) => ({
-        adminToken: state.adminToken,
-        isAuthenticated: state.isAuthenticated,
-      }),
-      onRehydrateStorage: () => (state) => {
-        if (state) state.isLoading = false;
-      },
-    }
-  )
+    })
 );
+
+// Restaura a sessão pelo cookie httpOnly ao abrir o painel.
+if (typeof window !== 'undefined') {
+  api.get('/admin/stats')
+    .then(() => useAuthStore.setState({ isAuthenticated: true, isLoading: false }))
+    .catch(() => useAuthStore.setState({ isAuthenticated: false, isLoading: false }));
+}
 
 export const useAuth = () => useAuthStore();

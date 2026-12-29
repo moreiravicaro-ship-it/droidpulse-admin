@@ -34,3 +34,11 @@ Depois: aba Actions → "Backup cifrado do banco" → Run workflow (teste manual
 ## Restauração real (incidente)
 Snapshot do destino antes, janela combinada, mesmo comando acima apontando
 para o banco de produção, depois conferir `/ready` e login admin/cliente.
+
+## Teste de restauração descartável
+
+`python3 ops/restore-test.py` — cria banco temporário sem dados reais,
+backup cifrado, restaura e confere integridade. Rodado com sucesso em
+2026-12-29. O teste mensal em PostgreSQL descartável (Neon branch/projeto
+temporário) continua manual: restaurar o artifact, conferir contagens e
+`/ready` apontando para o banco temporário, depois apagar.

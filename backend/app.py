@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import smtplib
+import urllib.request
 from email.message import EmailMessage
 import sqlite3
 import threading
@@ -449,6 +450,16 @@ def _init_db_once() -> None:
             "lease_expires_at": "TEXT",
         }.items():
             _add_column(conn, "tasks", column, definition)
+        conn.executescript(f"""
+            CREATE TABLE IF NOT EXISTS rate_limit_hits (
+                id {pk}, key_hash TEXT NOT NULL, bucket TEXT NOT NULL, hit_at {real} NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_rate_hits_key ON rate_limit_hits(key_hash, hit_at);
+            CREATE TABLE IF NOT EXISTS auth_lockouts (
+                key_hash TEXT PRIMARY KEY, failures INTEGER NOT NULL DEFAULT 0,
+                locked_until {real} NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
+            );
+        """)
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_farm_slot ON devices(farm_node_id, local_slot) WHERE farm_node_id IS NOT NULL AND local_slot IS NOT NULL")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_farm_queue ON tasks(provider, farm_node_id, status, id)")
         # Registro versionado e idempotente. Novas migrações devem ser
@@ -471,6 +482,7 @@ async def lifespan(_app: FastAPI):
     init_db()
     if INLINE_WORKER:
         threading.Thread(target=worker_loop, name="droidpulse-inline-worker", daemon=True).start()
+        threading.Thread(target=maintenance_loop, name="droidpulse-maintenance", daemon=True).start()
     yield
 
 
@@ -482,12 +494,15 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type", "X-Admin-Token", "X-Farm-Node-Token", "X-Request-ID"],
+    allow_headers=["Authorization", "Content-Type", "X-Admin-Token", "X-Farm-Node-Token", "X-Request-ID", "X-DroidPulse-Client"],
     max_age=600,
 )
 
+# Rate limit/lockout compartilhados no banco (Neon): sobrevivem a restart/
+# sono do Render e valem para várias instâncias, sem Redis pago. Fallback
+# em memória só se o banco estiver indisponível (login já falharia).
 _RATE_BUCKETS: dict[str, list[float]] = {}
 _RATE_LOCK = threading.Lock()
 _AUTH_FAILURES: dict[str, tuple[int, float]] = {}
@@ -506,6 +521,22 @@ def _rate_key(request: Request, bucket: str, identity: str = "") -> str:
 def enforce_rate_limit(request: Request, bucket: str, limit: int, window: int, identity: str = "") -> None:
     key = _rate_key(request, bucket, identity)
     cutoff = time.time() - window
+    try:
+        init_db()
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT hit_at FROM rate_limit_hits WHERE key_hash = ? AND hit_at > ? ORDER BY hit_at",
+                (key, cutoff),
+            ).fetchall()
+            if len(rows) >= limit:
+                retry = max(1, int(float(rows[0]["hit_at"]) + window - time.time()))
+                raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde e tente novamente.", headers={"Retry-After": str(retry)})
+            conn.execute("INSERT INTO rate_limit_hits (key_hash, bucket, hit_at) VALUES (?, ?, ?)", (key, bucket[:64], time.time()))
+        return
+    except HTTPException:
+        raise
+    except Exception:
+        pass  # fallback em memória abaixo
     with _RATE_LOCK:
         hits = [t for t in _RATE_BUCKETS.get(key, []) if t > cutoff]
         if len(hits) >= limit:
@@ -513,31 +544,54 @@ def enforce_rate_limit(request: Request, bucket: str, limit: int, window: int, i
             raise HTTPException(status_code=429, detail="Muitas tentativas. Aguarde e tente novamente.", headers={"Retry-After": str(retry)})
         hits.append(time.time())
         _RATE_BUCKETS[key] = hits
-        if len(_RATE_BUCKETS) > 10000:
-            for old_key in list(_RATE_BUCKETS)[:1000]:
-                _RATE_BUCKETS.pop(old_key, None)
 
 def check_auth_lockout(request: Request, identity: str) -> None:
     key = _rate_key(request, "auth-fail", identity)
-    with _RATE_LOCK:
-        count, locked_until = _AUTH_FAILURES.get(key, (0, 0))
+    locked_until = 0.0
+    try:
+        init_db()
+        with db() as conn:
+            row = conn.execute("SELECT locked_until FROM auth_lockouts WHERE key_hash = ?", (key,)).fetchone()
+        locked_until = float(row["locked_until"]) if row else 0.0
+    except Exception:
+        with _RATE_LOCK:
+            _count, locked_until = _AUTH_FAILURES.get(key, (0, 0))
     if locked_until > time.time():
         raise HTTPException(status_code=429, detail="Acesso temporariamente bloqueado por tentativas inválidas.", headers={"Retry-After": str(int(locked_until-time.time())+1)})
 
 def record_auth_failure(request: Request, identity: str) -> None:
     key = _rate_key(request, "auth-fail", identity)
+    try:
+        init_db()
+        with db() as conn:
+            row = conn.execute("SELECT failures FROM auth_lockouts WHERE key_hash = ?", (key,)).fetchone()
+            count = (int(row["failures"]) if row else 0) + 1
+            delay = 0 if count < 5 else min(900, 30 * (2 ** min(count - 5, 5)))
+            locked_until = time.time() + delay if delay else 0
+            conn.execute(
+                "INSERT INTO auth_lockouts (key_hash, failures, locked_until, updated_at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(key_hash) DO UPDATE SET failures = excluded.failures, locked_until = excluded.locked_until, updated_at = excluded.updated_at",
+                (key, count, locked_until, iso(now())),
+            )
+        return
+    except Exception:
+        pass
     with _RATE_LOCK:
         count, _ = _AUTH_FAILURES.get(key, (0, 0))
         count += 1
         delay = 0 if count < 5 else min(900, 30 * (2 ** min(count - 5, 5)))
         _AUTH_FAILURES[key] = (count, time.time() + delay if delay else 0)
-        if len(_AUTH_FAILURES) > 10000:
-            for old_key in list(_AUTH_FAILURES)[:1000]:
-                _AUTH_FAILURES.pop(old_key, None)
 
 def clear_auth_failures(request: Request, identity: str) -> None:
+    key = _rate_key(request, "auth-fail", identity)
+    try:
+        init_db()
+        with db() as conn:
+            conn.execute("DELETE FROM auth_lockouts WHERE key_hash = ?", (key,))
+    except Exception:
+        pass
     with _RATE_LOCK:
-        _AUTH_FAILURES.pop(_rate_key(request, "auth-fail", identity), None)
+        _AUTH_FAILURES.pop(key, None)
 
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
@@ -554,7 +608,16 @@ async def security_middleware(request: Request, call_next):
         # Bearer/header auth não usa cookies: CSRF clássico não se aplica.
         # Ainda assim, mutações cross-origin fora da allowlist são recusadas.
         origin = request.headers.get("origin")
+        cookie_auth = bool(request.cookies.get(ADMIN_COOKIE) or request.cookies.get(CUSTOMER_COOKIE))
+        header_auth = bool(request.headers.get("authorization") or request.headers.get("x-admin-token"))
+        csrf_ok = request.headers.get("x-droidpulse-client") == "portal" or (origin and origin in CORS_ORIGINS)
         if request.method not in {"GET", "HEAD", "OPTIONS"} and origin and origin not in CORS_ORIGINS:
+            response = JSONResponse(status_code=403, content={"detail": "Origem não autorizada"})
+        elif (request.method not in {"GET", "HEAD", "OPTIONS"} and cookie_auth and not header_auth and not csrf_ok
+              and request.url.path not in {"/auth/login", "/auth/logout", "/customer/login", "/customer/logout",
+                                           "/customer/register", "/customer/forgot-password", "/customer/reset-password"}):
+            # Sessão por cookie: mutação exige header próprio do portal
+            # (cross-origin não consegue enviá-lo sem preflight aprovado).
             response = JSONResponse(status_code=403, content={"detail": "Origem não autorizada"})
         else:
             response = await call_next(request)
@@ -618,6 +681,33 @@ def decode_token(token: str) -> dict | None:
         return None
 
 
+ADMIN_COOKIE = "dp_admin_session"
+CUSTOMER_COOKIE = "dp_customer_session"
+
+def _cookie_secure(request: Request | None) -> bool:
+    if ENVIRONMENT == "production":
+        return True
+    return bool(request and (request.url.scheme == "https" or (TRUST_PROXY and request.headers.get("x-forwarded-proto") == "https")))
+
+def session_response(request: Request, body: dict, cookie_name: str, token: str, ttl: int, status_code: int = 200) -> JSONResponse:
+    """Sessão em cookie httpOnly (JS não lê). Portal pede supressão do
+    access_token no corpo via X-DroidPulse-Client; clientes de API sem o
+    header continuam recebendo o token (compatibilidade)."""
+    payload = dict(body)
+    if request.headers.get("x-droidpulse-client") == "portal":
+        payload.pop("access_token", None)
+        payload["session"] = "cookie"
+    response = JSONResponse(status_code=status_code, content=payload)
+    response.set_cookie(cookie_name, token, max_age=ttl, path="/", httponly=True,
+                        secure=_cookie_secure(request), samesite="lax")
+    return response
+
+def clear_session_cookie(request: Request, cookie_name: str) -> JSONResponse:
+    response = JSONResponse(content={"message": "Sessão encerrada"})
+    response.delete_cookie(cookie_name, path="/", httponly=True,
+                           secure=_cookie_secure(request), samesite="lax")
+    return response
+
 def admin_token_version() -> int:
     init_db()
     with db() as conn:
@@ -628,9 +718,10 @@ def valid_session_token(token: str) -> bool:
     data = decode_token(token)
     return bool(data and data.get("sub") == ADMIN_EMAIL and data.get("role") == "admin" and int(data.get("tv", 0) or 0) == admin_token_version())
 
-def require_admin(x_admin_token: str | None = Header(default=None)) -> None:
-    internal_ok = ALLOW_INTERNAL_ADMIN_TOKEN and bool(x_admin_token) and secrets.compare_digest(x_admin_token, ADMIN_TOKEN)
-    if not x_admin_token or not (internal_ok or valid_session_token(x_admin_token)):
+def require_admin(request: Request, x_admin_token: str | None = Header(default=None)) -> None:
+    token = x_admin_token or request.cookies.get(ADMIN_COOKIE)
+    internal_ok = ALLOW_INTERNAL_ADMIN_TOKEN and bool(token) and secrets.compare_digest(token, ADMIN_TOKEN)
+    if not token or not (internal_ok or valid_session_token(token)):
         raise HTTPException(status_code=401, detail="Sessão inválida ou expirada")
 
 def revoke_token(token: str) -> None:
@@ -670,12 +761,23 @@ def validate_password_strength(password: str, email: str = "") -> None:
 
 _DUMMY_HASH = "pbkdf2_sha256$600000$" + base64.b64encode(b"0"*16).decode() + "$" + base64.b64encode(b"0"*32).decode()
 
+def _secret_keys() -> list[str]:
+    """DROIDPULSE_SECRET_KEYS (lista, 1ª cifra e todas decifram) permite
+    rotação sem trocar a chave real de uma vez; DROIDPULSE_SECRET_KEY
+    continua aceita como chave única/legada."""
+    raw = os.getenv("DROIDPULSE_SECRET_KEYS", "").strip()
+    keys = [k.strip() for k in raw.split(",") if k.strip()]
+    legacy = os.getenv("DROIDPULSE_SECRET_KEY", "").strip()
+    if legacy and legacy not in keys:
+        keys.append(legacy)
+    return keys
+
 def _fernet():
-    key = os.getenv("DROIDPULSE_SECRET_KEY", "").strip()
-    if not key:
+    keys = _secret_keys()
+    if not keys:
         return None
-    from cryptography.fernet import Fernet
-    return Fernet(key.encode())
+    from cryptography.fernet import Fernet, MultiFernet
+    return MultiFernet([Fernet(k.encode()) for k in keys])
 
 def encrypt_text(value: str | None) -> str | None:
     if value is None or value == "" or value.startswith("enc:v1:"):
@@ -758,10 +860,11 @@ def consume_recovery_code(stored: str | None, code: str | None) -> str | None:
     return json.dumps(hashes)
 
 
-def require_customer(authorization: str | None = Header(default=None)) -> dict:
-    if not authorization or not authorization.lower().startswith("bearer "):
+def require_customer(request: Request, authorization: str | None = Header(default=None)) -> dict:
+    token = authorization.split(" ", 1)[1].strip() if authorization and authorization.lower().startswith("bearer ") else request.cookies.get(CUSTOMER_COOKIE)
+    if not token:
         raise HTTPException(status_code=401, detail="Faça login como cliente")
-    data = decode_token(authorization.split(" ", 1)[1].strip())
+    data = decode_token(token)
     if not data or data.get("role") != "customer" or not data.get("customer_id"):
         raise HTTPException(status_code=401, detail="Sessão de cliente inválida ou expirada")
     init_db()
@@ -917,14 +1020,10 @@ def paginate(items: list[dict], page: int, page_size: int) -> dict:
 def encrypt_proxy_password(password: str | None) -> str | None:
     if not password:
         return None
-    key = os.getenv("DROIDPULSE_SECRET_KEY", "").strip()
-    if not key:
+    fernet = _fernet()
+    if not fernet:
         raise HTTPException(status_code=503, detail="Defina DROIDPULSE_SECRET_KEY antes de salvar senha de proxy")
-    try:
-        from cryptography.fernet import Fernet
-    except ImportError as exc:  # pragma: no cover
-        raise HTTPException(status_code=503, detail="Dependência cryptography não instalada") from exc
-    return Fernet(key.encode()).encrypt(password.encode()).decode()
+    return fernet.encrypt(password.encode()).decode()
 
 
 def activate_license_for_customer(conn: Connection, customer: dict, license_key: str) -> dict:
@@ -1049,20 +1148,23 @@ def login(payload: LoginRequest, request: Request) -> dict:
                 record_auth_failure(request, "admin:" + payload.email.strip().lower())
                 raise HTTPException(status_code=401, detail="Informe o código de autenticação em duas etapas")
     clear_auth_failures(request, "admin:" + payload.email.strip().lower())
-    return {"access_token": make_token(ADMIN_EMAIL, "admin", token_version=admin_token_version()), "token_type": "bearer", "expires_in": ADMIN_SESSION_SECONDS}
+    token = make_token(ADMIN_EMAIL, "admin", token_version=admin_token_version())
+    return session_response(request, {"access_token": token, "token_type": "bearer", "expires_in": ADMIN_SESSION_SECONDS}, ADMIN_COOKIE, token, ADMIN_SESSION_SECONDS)
 
 @app.post("/auth/logout")
-def admin_logout(x_admin_token: str | None = Header(default=None)) -> dict:
-    require_admin(x_admin_token)
-    if x_admin_token:
-        revoke_token(x_admin_token)
-    return {"message": "Sessão encerrada"}
+def admin_logout(request: Request, x_admin_token: str | None = Header(default=None)):
+    require_admin(request, x_admin_token)
+    token = x_admin_token or request.cookies.get(ADMIN_COOKIE)
+    if token:
+        revoke_token(token)
+    return clear_session_cookie(request, ADMIN_COOKIE)
 
 @app.post("/customer/logout")
-def customer_logout(authorization: str | None = Header(default=None), customer: dict = Depends(require_customer)) -> dict:
-    if authorization:
-        revoke_token(authorization.split(" ", 1)[1].strip())
-    return {"message": "Sessão encerrada"}
+def customer_logout(request: Request, authorization: str | None = Header(default=None), customer: dict = Depends(require_customer)):
+    token = authorization.split(" ", 1)[1].strip() if authorization and authorization.lower().startswith("bearer ") else request.cookies.get(CUSTOMER_COOKIE)
+    if token:
+        revoke_token(token)
+    return clear_session_cookie(request, CUSTOMER_COOKIE)
 
 @app.post("/customer/register", status_code=201)
 def customer_register(payload: CustomerRegister, request: Request):
@@ -1084,13 +1186,14 @@ def customer_register(payload: CustomerRegister, request: Request):
         customer = conn.execute("SELECT * FROM customers WHERE id = ?", (cursor.lastrowid,)).fetchone()
         license_row = activate_license_for_customer(conn, customer, payload.license_key) if payload.license_key else None
         audit(conn, "customer", customer["id"], "customer.registered", "customer", int(customer["id"]), {"terms_version": TERMS_VERSION})
-    return {
-        "access_token": make_token(email, "customer", int(customer["id"]), int(customer.get("token_version") or 0)),
+    token = make_token(email, "customer", int(customer["id"]), int(customer.get("token_version") or 0))
+    return session_response(request, {
+        "access_token": token,
         "token_type": "bearer",
         "expires_in": CUSTOMER_SESSION_SECONDS,
         "customer": {"id": customer["id"], "email": email, "name": payload.name, "phone": payload.phone},
         "license": license_dict(license_row, include_key=False) if license_row else None,
-    }
+    }, CUSTOMER_COOKIE, token, CUSTOMER_SESSION_SECONDS, status_code=201)
 
 
 @app.post("/customer/login")
@@ -1113,12 +1216,13 @@ def customer_login(payload: LoginRequest, request: Request) -> dict:
                 record_auth_failure(request, "customer:" + email)
                 raise HTTPException(status_code=401, detail="Informe o código de autenticação em duas etapas")
     clear_auth_failures(request, "customer:" + email)
-    return {
-        "access_token": make_token(email, "customer", int(customer["id"]), int(customer.get("token_version") or 0)),
+    token = make_token(email, "customer", int(customer["id"]), int(customer.get("token_version") or 0))
+    return session_response(request, {
+        "access_token": token,
         "token_type": "bearer",
         "expires_in": CUSTOMER_SESSION_SECONDS,
         "customer": {"id": customer["id"], "email": email, "name": decrypt_text(customer.get("name")), "phone": decrypt_text(customer.get("phone"))},
-    }
+    }, CUSTOMER_COOKIE, token, CUSTOMER_SESSION_SECONDS)
 
 
 @app.post("/customer/activate-license")
@@ -1155,6 +1259,7 @@ def customer_me(customer: dict = Depends(require_customer)) -> dict:
         "licenses": [license_dict(row, row["active_devices_count"], include_key=False) for row in licenses],
         "devices": [device_dict(row, customer_view=True) for row in devices],
         "subscription": order_dict(latest_order) if latest_order else None,
+        "notices": [n for n in ([renewal_notice(latest_order, effective_order_status(latest_order))] if latest_order else []) if n and n.get("message")],
         "support": support_config(),
         "provider_mode": PROVIDER_MODE,
         "simulated": PROVIDER_MODE == "simulated",
@@ -1383,6 +1488,56 @@ def effective_order_status(row: dict) -> str:
     return row["status"]
 
 
+SUPPLIER = {
+    "name": "IVC Informática",
+    "product": "DroidPulse, um produto da IVC Informática",
+    "area": "Santana de Parnaíba e região",
+    "email": "ivcinformatica2026@gmail.com",
+    "whatsapp": "(11) 95029-9838",
+}
+
+def receipt_dict(row: dict, status: str) -> dict | None:
+    """Comprovante do pedido pago/aprovado (Pix manual conferido). Não é
+    nota fiscal; serve como recibo simples da contratação."""
+    if not row.get("approved_at") and status not in {"active", "suspended", "expired"}:
+        return None
+    return {
+        "receipt_number": f"DP-{int(row['id']):06d}",
+        "issued_at": row.get("approved_at") or row.get("updated_at"),
+        "supplier": SUPPLIER,
+        "plan_name": row["plan_name"],
+        "amount_cents": int(row["amount_cents"]),
+        "amount_brl": f"{int(row['amount_cents']) / 100:.2f}",
+        "currency": row.get("currency") or "BRL",
+        "payment_method": "Pix manual conferido pelo suporte",
+        "payment_reference": row["payment_reference"],
+        "period_start": row.get("current_period_start"),
+        "period_end": row.get("current_period_end"),
+        "status": status,
+        "note": "Comprovante simples da contratação; não substitui nota fiscal quando aplicável.",
+    }
+
+def renewal_notice(row: dict, status: str) -> dict | None:
+    period_end = row.get("current_period_end")
+    if status == "expired":
+        return {"level": "expired", "days_remaining": 0, "period_end": period_end,
+                "message": "Sua assinatura venceu. Faça um novo pedido para renovar e voltar a usar os aparelhos."}
+    if status != "active" or not period_end:
+        return None
+    days = max(0, (parse_dt(period_end) - now()).days)
+    if row.get("cancel_at_period_end"):
+        return {"level": "cancel_scheduled", "days_remaining": days, "period_end": period_end,
+                "message": f"Cancelamento agendado: o acesso continua por {days} dia(s), até o fim do período pago, sem renovação."}
+    if days <= 1:
+        level, message = "warning", "Sua assinatura vence em até 1 dia. Renove pelo portal para não interromper os aparelhos."
+    elif days <= 3:
+        level, message = "warning", f"Sua assinatura vence em {days} dia(s). Renove pelo portal para não interromper os aparelhos."
+    elif days <= 7:
+        level, message = "notice", f"Sua assinatura vence em {days} dia(s). Você já pode renovar pelo portal."
+    else:
+        return {"level": "ok", "days_remaining": days, "period_end": period_end, "message": None}
+    return {"level": level, "days_remaining": days, "period_end": period_end, "message": message}
+
 def order_dict(row: dict, admin_view: bool = False) -> dict:
     status = effective_order_status(row)
     period_end = row.get("current_period_end")
@@ -1415,6 +1570,8 @@ def order_dict(row: dict, admin_view: bool = False) -> dict:
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "payment": payment_instructions(row),
+        "receipt": receipt_dict(row, status),
+        "renewal_notice": renewal_notice(row, status),
     }
     if admin_view:
         result["customer_email"] = mask_email(row.get("customer_email"))
@@ -1664,12 +1821,13 @@ def customer_change_password(payload: ChangePassword, request: Request, customer
             (hash_password(payload.new_password), new_version, iso(now()), customer["id"]),
         )
         audit(conn, "customer", customer["id"], "customer.password_changed", "customer", int(customer["id"]), {})
-    return {
+    token = make_token(customer["email"], "customer", int(customer["id"]), new_version)
+    return session_response(request, {
         "message": "Senha alterada. Sessões anteriores foram encerradas.",
-        "access_token": make_token(customer["email"], "customer", int(customer["id"]), new_version),
+        "access_token": token,
         "token_type": "bearer",
         "expires_in": CUSTOMER_SESSION_SECONDS,
-    }
+    }, CUSTOMER_COOKIE, token, CUSTOMER_SESSION_SECONDS)
 
 
 @app.post("/customer/forgot-password")
@@ -1708,7 +1866,7 @@ class AccountDelete(BaseModel):
     confirm: Literal["EXCLUIR"]
 
 def _new_totp_setup(account_label: str) -> tuple[str, str]:
-    if not os.getenv("DROIDPULSE_SECRET_KEY", "").strip():
+    if not _secret_keys():
         raise HTTPException(status_code=503, detail="Defina DROIDPULSE_SECRET_KEY antes de ativar 2FA")
     secret = base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
     uri = f"otpauth://totp/DroidPulse:{account_label}?secret={secret}&issuer=DroidPulse&digits=6&period=30"
@@ -1732,7 +1890,8 @@ def customer_2fa_confirm(payload: TotpConfirm, request: Request, customer: dict 
         conn.execute("UPDATE customers SET totp_secret_encrypted = totp_pending_encrypted, totp_pending_encrypted = NULL, totp_enabled = 1, recovery_codes_hash = ?, token_version = token_version + 1, updated_at = ? WHERE id = ?", (hashes, iso(now()), customer["id"]))
         audit(conn, "customer", customer["id"], "customer.2fa_enabled", "customer", int(customer["id"]), {})
         updated = conn.execute("SELECT * FROM customers WHERE id = ?", (customer["id"],)).fetchone()
-    return {"message": "2FA ativado. Guarde os códigos de recuperação; eles não serão exibidos novamente.", "recovery_codes": codes, "access_token": make_token(customer["email"], "customer", int(customer["id"]), int(updated["token_version"])), "expires_in": CUSTOMER_SESSION_SECONDS}
+    token = make_token(customer["email"], "customer", int(customer["id"]), int(updated["token_version"]))
+    return session_response(request, {"message": "2FA ativado. Guarde os códigos de recuperação; eles não serão exibidos novamente.", "recovery_codes": codes, "access_token": token, "expires_in": CUSTOMER_SESSION_SECONDS}, CUSTOMER_COOKIE, token, CUSTOMER_SESSION_SECONDS)
 
 @app.post("/customer/2fa/disable")
 def customer_2fa_disable(payload: TotpConfirm, request: Request, customer: dict = Depends(require_customer)) -> dict:
@@ -1743,7 +1902,8 @@ def customer_2fa_disable(payload: TotpConfirm, request: Request, customer: dict 
         conn.execute("UPDATE customers SET totp_secret_encrypted = NULL, totp_pending_encrypted = NULL, totp_enabled = 0, recovery_codes_hash = NULL, token_version = token_version + 1, updated_at = ? WHERE id = ?", (iso(now()), customer["id"]))
         audit(conn, "customer", customer["id"], "customer.2fa_disabled", "customer", int(customer["id"]), {})
         updated = conn.execute("SELECT * FROM customers WHERE id = ?", (customer["id"],)).fetchone()
-    return {"message": "2FA desativado", "access_token": make_token(customer["email"], "customer", int(customer["id"]), int(updated["token_version"])), "expires_in": CUSTOMER_SESSION_SECONDS}
+    token = make_token(customer["email"], "customer", int(customer["id"]), int(updated["token_version"]))
+    return session_response(request, {"message": "2FA desativado", "access_token": token, "expires_in": CUSTOMER_SESSION_SECONDS}, CUSTOMER_COOKIE, token, CUSTOMER_SESSION_SECONDS)
 
 @app.post("/admin/2fa/setup", dependencies=[Depends(require_admin)])
 def admin_2fa_setup(request: Request) -> dict:
@@ -1912,7 +2072,9 @@ def customer_delete_account(payload: AccountDelete, request: Request, customer: 
         conn.execute("UPDATE licenses SET client_email = ?, customer_id = NULL, status = 'cancelled' WHERE customer_id = ?", (f"deleted-{customer['id']}@invalid.local", customer["id"]))
         conn.execute("UPDATE customers SET email = ?, password_hash = ?, name = NULL, phone = NULL, status = 'deleted', totp_secret_encrypted = NULL, totp_pending_encrypted = NULL, totp_enabled = 0, recovery_codes_hash = NULL, token_version = token_version + 1, deleted_at = ?, updated_at = ? WHERE id = ?", (f"deleted-{customer['id']}@invalid.local", hash_password(secrets.token_urlsafe(32)), iso(now()), iso(now()), customer["id"]))
         audit(conn, "customer", customer["id"], "customer.account_deleted", "customer", int(customer["id"]), {})
-    return {"message": "Conta excluída e dados pessoais removidos/anonimizados, ressalvados registros que a lei exige reter."}
+    response = JSONResponse(content={"message": "Conta excluída e dados pessoais removidos/anonimizados, ressalvados registros que a lei exige reter."})
+    response.delete_cookie(CUSTOMER_COOKIE, path="/", httponly=True, secure=_cookie_secure(request), samesite="lax")
+    return response
 
 
 @app.get("/customer/usage")
@@ -3481,6 +3643,255 @@ def process_next_task() -> bool:
     execute_task(task)
     return True
 
+
+
+# --- Manutenção primordial gratuita: retenção LGPD, monitoramento/alerta,
+# aviso de vencimento e rotação de chave. Roda no worker inline (Render
+# free) e pode ser disparado pelo admin; nenhum serviço pago é exigido.
+def _retention_days(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except ValueError:
+        return default
+
+def run_retention() -> dict:
+    """Expurgo/minimização conforme prazos documentados na privacidade.
+    Pedidos/registros financeiros não são apagados aqui (retenção legal)."""
+    init_db()
+    now_dt = now()
+    counts: dict[str, int] = {}
+    with db() as conn:
+        def run(label: str, sql: str, params: tuple) -> None:
+            counts[label] = conn.execute(sql, params).rowcount
+        run("revoked_sessions_expired", "DELETE FROM revoked_sessions WHERE expires_at <= ?", (iso(now_dt),))
+        run("rate_limit_hits_old", "DELETE FROM rate_limit_hits WHERE hit_at <= ?", (time.time() - 86400,))
+        run("auth_lockouts_stale", "DELETE FROM auth_lockouts WHERE locked_until <= ? AND updated_at <= ?",
+            (time.time(), iso(now_dt - timedelta(days=30))))
+        run("pairing_codes_old", "DELETE FROM farm_pairing_codes WHERE expires_at <= ?",
+            (iso(now_dt - timedelta(days=30)),))
+        run("email_verification_codes_expired",
+            "UPDATE customers SET email_verification_code_hash = NULL, email_verification_expires_at = NULL "
+            "WHERE email_verification_expires_at IS NOT NULL AND email_verification_expires_at <= ?", (iso(now_dt),))
+        task_days = _retention_days("DROIDPULSE_RETENTION_TASKS_DAYS", 180)
+        run("tasks_anonymized",
+            "UPDATE tasks SET payload_json = '{}', result_json = NULL, error = NULL "
+            "WHERE status IN ('completed', 'failed', 'cancelled') AND updated_at <= ? AND payload_json <> '{}'",
+            (iso(now_dt - timedelta(days=task_days)),))
+        ticket_days = _retention_days("DROIDPULSE_RETENTION_TICKETS_DAYS", 365)
+        cutoff = iso(now_dt - timedelta(days=ticket_days))
+        run("support_messages_deleted",
+            "DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE status = 'closed' AND COALESCE(closed_at, updated_at) <= ?)",
+            (cutoff,))
+        run("support_tickets_deleted",
+            "DELETE FROM support_tickets WHERE status = 'closed' AND COALESCE(closed_at, updated_at) <= ?", (cutoff,))
+        audit_days = _retention_days("DROIDPULSE_RETENTION_AUDIT_DAYS", 365)
+        run("audit_log_old", "DELETE FROM audit_log WHERE created_at <= ? AND action NOT LIKE 'maintenance.%'",
+            (iso(now_dt - timedelta(days=audit_days)),))
+        run("shifts_old", "DELETE FROM shifts WHERE created_at <= ?",
+            (iso(now_dt - timedelta(days=_retention_days("DROIDPULSE_RETENTION_SHIFTS_DAYS", 365))),))
+        audit(conn, "system", "maintenance", "maintenance.retention", "system", None, counts)
+    return {"status": "ok", "ran_at": iso(now_dt), "counts": counts}
+
+def monitoring_snapshot() -> dict:
+    init_db()
+    now_dt = now()
+    with db() as conn:
+        def count(sql: str, params: tuple = ()) -> int:
+            row = conn.execute(sql, params).fetchone()
+            return int(list(row.values())[0]) if row else 0
+        snapshot = {
+            "status": "ok",
+            "checked_at": iso(now_dt),
+            "database": "postgresql" if IS_POSTGRES else "sqlite",
+            "queued_tasks": count("SELECT COUNT(*) AS c FROM tasks WHERE status = 'queued'"),
+            "stuck_tasks": count("SELECT COUNT(*) AS c FROM tasks WHERE status IN ('queued', 'running', 'submitted') AND updated_at <= ?",
+                                 (iso(now_dt - timedelta(hours=2)),)),
+            "failed_tasks_24h": count("SELECT COUNT(*) AS c FROM tasks WHERE status = 'failed' AND updated_at >= ?",
+                                      (iso(now_dt - timedelta(hours=24)),)),
+            "orders_pending_approval": count("SELECT COUNT(*) AS c FROM orders WHERE status = 'pending_approval'"),
+            "orders_pending_approval_old": count("SELECT COUNT(*) AS c FROM orders WHERE status = 'pending_approval' AND updated_at <= ?",
+                                                 (iso(now_dt - timedelta(hours=24)),)),
+            "farm_nodes_offline": count("SELECT COUNT(*) AS c FROM farm_nodes WHERE status = 'active' AND (last_seen_at IS NULL OR last_seen_at <= ?)",
+                                        (iso(now_dt - timedelta(minutes=15)),)),
+            "subscriptions_expiring_7d": count(
+                "SELECT COUNT(*) AS c FROM orders WHERE status = 'active' AND current_period_end IS NOT NULL AND current_period_end > ? AND current_period_end <= ?",
+                (iso(now_dt), iso(now_dt + timedelta(days=7)))),
+            "open_tickets": count("SELECT COUNT(*) AS c FROM support_tickets WHERE status <> 'closed'"),
+        }
+    alerts = []
+    if snapshot["stuck_tasks"]:
+        alerts.append(f"{snapshot['stuck_tasks']} tarefa(s) travada(s) há mais de 2h")
+    if snapshot["failed_tasks_24h"] >= 5:
+        alerts.append(f"{snapshot['failed_tasks_24h']} tarefas falharam nas últimas 24h")
+    if snapshot["orders_pending_approval_old"]:
+        alerts.append(f"{snapshot['orders_pending_approval_old']} pedido(s) aguardando aprovação há mais de 24h")
+    if snapshot["farm_nodes_offline"]:
+        alerts.append(f"{snapshot['farm_nodes_offline']} nó(s) da farm sem sinal há mais de 15 min")
+    snapshot["alerts"] = alerts
+    snapshot["status"] = "attention" if alerts else "ok"
+    return snapshot
+
+def _alert_already_sent(key: str, hours: int = 6) -> bool:
+    init_db()
+    with db() as conn:
+        row = conn.execute(
+            "SELECT id FROM audit_log WHERE action = 'maintenance.alert_sent' AND details_json LIKE ? AND created_at >= ? LIMIT 1",
+            (f'%"{key}"%', iso(now() - timedelta(hours=hours))),
+        ).fetchone()
+    return bool(row)
+
+def send_alerts(snapshot: dict) -> dict:
+    """Alerta gratuito: webhook genérico opcional e/ou e-mail SMTP já
+    configurado. Sem nenhum dos dois, o alerta fica no audit_log e no
+    endpoint /admin/monitoring (consulta manual/rotina do Broxo)."""
+    alerts = snapshot.get("alerts") or []
+    if not alerts:
+        return {"sent": False, "reason": "sem_alertas"}
+    key = hashlib.sha256("|".join(alerts).encode()).hexdigest()[:16]
+    if _alert_already_sent(key):
+        return {"sent": False, "reason": "deduplicado_6h"}
+    text = "DroidPulse — atenção:\n- " + "\n- ".join(alerts) + f"\nVerificado em {snapshot['checked_at']}."
+    delivered = []
+    webhook = _env("DROIDPULSE_ALERT_WEBHOOK_URL", "ALERT_WEBHOOK_URL")
+    if webhook.startswith("https://"):
+        try:
+            req = urllib.request.Request(webhook, data=json.dumps({"text": text}).encode(),
+                                         headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310 - URL do dono
+                if resp.status < 300:
+                    delivered.append("webhook")
+        except Exception:
+            pass
+    admin_email = _env("DROIDPULSE_ALERT_EMAIL") or ADMIN_EMAIL
+    if admin_email:
+        try:
+            if _send_email(admin_email, "DroidPulse: alerta de monitoramento", text):
+                delivered.append("email")
+        except Exception:
+            pass
+    init_db()
+    with db() as conn:
+        audit(conn, "system", "maintenance", "maintenance.alert_sent", "system", None,
+              {"alert_key": key, "delivered": delivered, "alerts": len(alerts)})
+    return {"sent": bool(delivered), "delivered": delivered, "alerts": alerts}
+
+def send_due_notices() -> dict:
+    """Aviso de vencimento 7/3/1 dias por e-mail (SMTP opcional); sem SMTP,
+    o aviso continua no portal e na lista do /admin/monitoring."""
+    init_db()
+    sent = 0
+    checked = 0
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT o.*, c.email AS customer_email FROM orders o JOIN customers c ON c.id = o.customer_id "
+            "WHERE o.status = 'active' AND o.cancel_at_period_end = 0 AND o.current_period_end IS NOT NULL"
+        ).fetchall()
+    for row in rows:
+        notice = renewal_notice(row, "active")
+        if not notice or notice["level"] not in {"notice", "warning"}:
+            continue
+        days = notice["days_remaining"]
+        if days not in {7, 3, 1, 0}:
+            continue
+        checked += 1
+        key = f"due-{row['id']}-{days}"
+        if _alert_already_sent(key, hours=24 * 20):
+            continue
+        delivered = False
+        try:
+            delivered = _send_email(
+                row["customer_email"], "Sua assinatura DroidPulse está vencendo",
+                f"{notice['message']}\n\nRenove pelo portal ou fale com o suporte: WhatsApp (11) 95029-9838 / ivcinformatica2026@gmail.com.\nDroidPulse, um produto da IVC Informática.")
+        except Exception:
+            delivered = False
+        with db() as conn:
+            audit(conn, "system", "maintenance", "maintenance.alert_sent", "order", int(row["id"]),
+                  {"alert_key": key, "delivered": ["email"] if delivered else [], "days_remaining": days})
+        sent += 1 if delivered else 0
+    return {"checked": checked, "emails_sent": sent}
+
+def rotate_encryption() -> dict:
+    """Recifra campos com a 1ª chave de DROIDPULSE_SECRET_KEYS. Não troca
+    chave sozinho: o dono adiciona a nova chave na frente, roda isto,
+    confere e só depois remove a antiga."""
+    fernet = _fernet()
+    if not fernet:
+        raise HTTPException(status_code=503, detail="Criptografia não configurada")
+    fields = [
+        ("customers", ["name", "phone", "totp_secret_encrypted", "totp_pending_encrypted"]),
+        ("orders", ["payment_proof_text", "admin_note"]),
+        ("support_tickets", ["subject"]),
+        ("support_messages", ["body"]),
+        ("admin_security", ["totp_secret_encrypted", "totp_pending_encrypted"]),
+    ]
+    counts: dict[str, int] = {}
+    init_db()
+    with db() as conn:
+        for table, columns in fields:
+            rows = conn.execute(f"SELECT id, {', '.join(columns)} FROM {table}").fetchall()
+            changed = 0
+            for row in rows:
+                updates = {}
+                for column in columns:
+                    value = row.get(column)
+                    if value and isinstance(value, str) and value.startswith("enc:v1:"):
+                        plain = decrypt_text(value)
+                        if plain is not None:
+                            updates[column] = "enc:v1:" + fernet.encrypt(plain.encode()).decode()
+                if updates:
+                    assignments = ", ".join(f"{c} = ?" for c in updates)
+                    conn.execute(f"UPDATE {table} SET {assignments} WHERE id = ?", (*updates.values(), row["id"]))
+                    changed += 1
+            counts[table] = changed
+        proxy_rows = conn.execute("SELECT id, proxy_password_encrypted FROM devices WHERE proxy_password_encrypted IS NOT NULL").fetchall()
+        changed = 0
+        for row in proxy_rows:
+            try:
+                plain = fernet.decrypt(row["proxy_password_encrypted"].encode()).decode()
+            except Exception:
+                continue
+            conn.execute("UPDATE devices SET proxy_password_encrypted = ? WHERE id = ?",
+                         (fernet.encrypt(plain.encode()).decode(), row["id"]))
+            changed += 1
+        counts["devices_proxy"] = changed
+        audit(conn, "admin", "admin", "maintenance.encryption_rotated", "system", None, counts)
+    return {"status": "ok", "keys_configured": len(_secret_keys()), "reciphered_rows": counts}
+
+@app.get("/admin/monitoring", dependencies=[Depends(require_admin)])
+def admin_monitoring() -> dict:
+    return monitoring_snapshot()
+
+@app.post("/admin/maintenance/retention", dependencies=[Depends(require_admin)])
+def admin_run_retention(request: Request) -> dict:
+    enforce_rate_limit(request, "admin-maintenance", 10, 3600, "admin")
+    return run_retention()
+
+@app.post("/admin/maintenance/check", dependencies=[Depends(require_admin)])
+def admin_maintenance_check(request: Request) -> dict:
+    enforce_rate_limit(request, "admin-maintenance", 10, 3600, "admin")
+    snapshot = monitoring_snapshot()
+    return {"monitoring": snapshot, "alert": send_alerts(snapshot), "due_notices": send_due_notices()}
+
+@app.post("/admin/maintenance/rotate-encryption", dependencies=[Depends(require_admin)])
+def admin_rotate_encryption(request: Request) -> dict:
+    enforce_rate_limit(request, "admin-maintenance", 5, 3600, "admin")
+    return rotate_encryption()
+
+def maintenance_loop() -> None:
+    """Retenção diária + monitoramento/vencimento de hora em hora, dentro
+    do processo gratuito já existente."""
+    last_retention = 0.0
+    while True:
+        try:
+            if time.time() - last_retention >= 86400:
+                run_retention()
+                last_retention = time.time()
+            snapshot = monitoring_snapshot()
+            send_alerts(snapshot)
+            send_due_notices()
+        except Exception:
+            pass  # manutenção nunca derruba a API
+        time.sleep(float(os.getenv("DROIDPULSE_MAINTENANCE_SECONDS", "3600")))
 
 def worker_loop() -> None:
     interval = float(os.getenv("DROIDPULSE_WORKER_POLL_SECONDS", "2"))

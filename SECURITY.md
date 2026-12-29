@@ -234,3 +234,36 @@ Siga [MIGRACAO.md](MIGRACAO.md). Pontos de segurança do cutover:
   mesmos; revogue imediatamente qualquer nó cuja cópia do banco/token vaze.
 - `DROIDPULSE_STRICT_CONFIG=1`, `/ready` verde e smoke pós-cutover são
   critérios mínimos antes de liberar clientes no novo provedor.
+
+## Pacote primordial pós-auditoria (2026-12-29)
+
+- **Sessão por cookie httpOnly** (`dp_admin_session`/`dp_customer_session`,
+  SameSite=Lax, Secure em produção): portal não guarda token em
+  sessionStorage; mutação autenticada por cookie exige header
+  `X-DroidPulse-Client: portal` (CSRF). Header Bearer/X-Admin-Token segue
+  aceito para clientes de API/testes. Senha/login do admin inalterados.
+- **Rate limit e lockout no banco** (Neon): sobrevivem a restart/sono do
+  Render e valem entre instâncias, sem Redis pago.
+- **Retenção LGPD automática** (`run_retention`, diária no worker inline ou
+  `POST /admin/maintenance/retention`): sessões revogadas/códigos expirados
+  removidos, tarefas anonimizadas após 180 dias, tickets fechados e
+  auditoria após 365 dias (prazos ajustáveis por
+  `DROIDPULSE_RETENTION_*_DAYS`). Pedidos mantidos por retenção legal.
+- **Monitoramento/alerta gratuito**: `GET /admin/monitoring` (fila travada,
+  falhas 24h, pedidos parados, nós offline, vencimentos), checagem horária
+  no worker com alerta deduplicado via webhook HTTPS opcional
+  (`DROIDPULSE_ALERT_WEBHOOK_URL`) e/ou e-mail SMTP já configurado
+  (`DROIDPULSE_ALERT_EMAIL`); template `ops/monitor-workflow.yml` para
+  GitHub Actions avisar por e-mail se health/ready cair.
+- **Aviso de vencimento** 7/3/1 dias no portal (`renewal_notice`/`notices`)
+  e por e-mail quando SMTP estiver configurado; **comprovante** simples no
+  pedido aprovado (`receipt`, IVC Informática — não é nota fiscal).
+- **Rotação de chave Fernet (MultiFernet)**: defina
+  `DROIDPULSE_SECRET_KEYS=nova,antiga` (1ª cifra, todas decifram), chame
+  `POST /admin/maintenance/rotate-encryption`, confira login/2FA/suporte e
+  só então remova a antiga. Nunca trocar a chave real sem esse passo.
+- **Licenças**: software proprietário (LICENSE) + inventário de terceiros
+  em THIRD_PARTY_LICENSES.md (`ops/license_inventory.py`).
+- **Restore testado em banco descartável**: `python3 ops/restore-test.py`
+  (SQLite cifrado → restaura → integridade+marcador). PostgreSQL/Neon:
+  procedimento mensal em ops/BACKUP.md.

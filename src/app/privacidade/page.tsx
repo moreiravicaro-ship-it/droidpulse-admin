@@ -68,9 +68,11 @@ export default function PrivacyPage() {
 
         <LegalSection title="Cookies e armazenamento local">
           <p>
-            Não usamos cookies de rastreio ou publicidade. O portal guarda apenas o token da sua sessão no
-            armazenamento da aba do navegador (sessionStorage), que é apagado ao fechar a aba, para manter você
-            conectado com segurança.
+            Não usamos cookies de rastreio ou publicidade. O portal usa apenas um cookie de sessão httpOnly
+            (que o JavaScript da página não consegue ler) para manter você conectado com segurança; ele expira
+            sozinho e é apagado ao sair. Prazos de retenção: tarefas anonimizadas após 180 dias, tickets
+            fechados e registros de auditoria expurgados após 365 dias, sessões revogadas e códigos expirados
+            removidos na manutenção diária; pedidos são mantidos pelo período legal aplicável.
           </p>
         </LegalSection>
 

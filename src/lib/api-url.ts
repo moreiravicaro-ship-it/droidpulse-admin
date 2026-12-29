@@ -1,3 +1,11 @@
+import axios from 'axios';
+
+// Sessão em cookie httpOnly: o navegador envia o cookie na mesma origem
+// (/api-proxy) e o JS nunca lê/guarda token. O header próprio também é a
+// proteção CSRF das mutações autenticadas por cookie.
+axios.defaults.withCredentials = true;
+axios.defaults.headers.common['X-DroidPulse-Client'] = 'portal';
+
 // Padrão portátil: mesma origem. O servidor Next reescreve /api-proxy
 // para DROIDPULSE_API_UPSTREAM_URL em runtime, sem rebuild por provedor.
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || '/api-proxy').replace(/\/$/, '');

@@ -57,6 +57,8 @@ export interface CustomerOrder {
   periodEnd?: string;
   daysRemaining?: number;
   cancelAtPeriodEnd?: boolean;
+  receipt?: { receipt_number: string; issued_at?: string; supplier?: { name: string; email: string; whatsapp: string }; note?: string } | null;
+  renewalNotice?: { level: string; message?: string | null } | null;
 }
 
 export function normalizeOrder(raw: any): CustomerOrder {
@@ -85,6 +87,8 @@ export function normalizeOrder(raw: any): CustomerOrder {
     periodEnd: raw?.current_period_end || undefined,
     daysRemaining: typeof raw?.days_remaining === 'number' ? raw.days_remaining : undefined,
     cancelAtPeriodEnd: Boolean(raw?.cancel_at_period_end),
+    receipt: raw?.receipt || null,
+    renewalNotice: raw?.renewal_notice || null,
   };
 }
 
@@ -169,7 +173,7 @@ export function OrdersSection({
   const [proofByOrder, setProofByOrder] = useState<Record<string, string>>({});
 
   const client = useCallback(
-    () => axios.create({ baseURL: API_URL, timeout: 30000, headers: { Authorization: `Bearer ${token}` } }),
+    () => axios.create({ baseURL: API_URL, timeout: 30000, headers: {} }),
     [token],
   );
 
@@ -546,6 +550,25 @@ export function OrdersSection({
                       {order.licenseKey}
                     </code>
                   )}
+                  {order.renewalNotice?.message && (
+                    <p role="status" className="mt-3 rounded-xl border border-amber-500/25 bg-amber-500/5 p-3 text-sm text-amber-200">
+                      {order.renewalNotice.message}
+                    </p>
+                  )}
+                  {order.receipt && (
+                    <div className="mt-3 rounded-xl bg-dark-800/70 p-3 text-sm text-dark-200">
+                      <p className="font-semibold text-white">Comprovante {order.receipt.receipt_number}</p>
+                      <p className="mt-1">
+                        {order.planLabel} · {formatBrl(order.amountBrl)} · Pix manual conferido
+                        {order.receipt.issued_at ? ` · emitido em ${new Date(order.receipt.issued_at).toLocaleDateString('pt-BR')}` : ''}
+                        {order.periodEnd ? ` · vigência até ${new Date(order.periodEnd).toLocaleDateString('pt-BR')}` : ''}
+                      </p>
+                      <p className="mt-1 text-dark-400">
+                        {order.receipt.supplier?.name} · {order.receipt.supplier?.email} · WhatsApp {order.receipt.supplier?.whatsapp}
+                      </p>
+                      {order.receipt.note && <p className="mt-1 text-xs text-dark-400">{order.receipt.note}</p>}
+                    </div>
+                  )}
                   {order.status === 'cancelled' && (
                     <p className="mt-3 text-sm text-dark-300">Pedido cancelado. Você pode fazer um novo pedido quando quiser.</p>
                   )}
@@ -613,7 +636,7 @@ export function ProfileSection({
   const [deleteConfirm, setDeleteConfirm] = useState('');
 
   const client = useCallback(
-    () => axios.create({ baseURL: API_URL, timeout: 30000, headers: { Authorization: `Bearer ${token}` } }),
+    () => axios.create({ baseURL: API_URL, timeout: 30000, headers: {} }),
     [token],
   );
 

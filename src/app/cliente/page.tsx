@@ -111,13 +111,9 @@ export default function CustomerPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // Sessão por cookie httpOnly: nenhum token é guardado no navegador.
   const api = useCallback(
-    (authToken: string) =>
-      axios.create({
-        baseURL: API_URL,
-        timeout: 30000,
-        headers: { Authorization: `Bearer ${authToken}` },
-      }),
+    (_authToken: string) => axios.create({ baseURL: API_URL, timeout: 30000 }),
     [],
   );
 
@@ -154,18 +150,10 @@ export default function CustomerPage() {
   }, []);
 
   useEffect(() => {
-    const saved = sessionStorage.getItem('droidpulse-customer-token');
-    if (!saved) {
-      setCheckingSession(false);
-      return;
-    }
-    setToken(saved);
-    refresh(saved)
-      .catch(() => {
-        sessionStorage.removeItem('droidpulse-customer-token');
-        setToken(null);
-        setMe(null);
-      })
+    sessionStorage.removeItem('droidpulse-customer-token'); // legado
+    refresh('cookie')
+      .then(() => setToken('cookie'))
+      .catch(() => { setToken(null); setMe(null); })
       .finally(() => setCheckingSession(false));
   }, [refresh]);
 
@@ -228,10 +216,9 @@ export default function CustomerPage() {
           ? { email, password, name: name || undefined, license_key: licenseKey || undefined, accept_terms: acceptTerms, accept_privacy: acceptTerms }
           : { email, password, totp_code: totpCode || undefined };
       const response = await axios.post(`${API_URL}${endpoint}`, payload, { timeout: 30000 });
-      if (!response.data.access_token) { setMessage(response.data.message || 'Cadastro recebido. Tente entrar.'); setMode('login'); return; }
-      sessionStorage.setItem('droidpulse-customer-token', response.data.access_token);
-      setToken(response.data.access_token);
-      await refresh(response.data.access_token);
+      if (mode === 'register' && response.status === 202) { setMessage(response.data.message || 'Cadastro recebido. Tente entrar.'); setMode('login'); return; }
+      setToken('cookie');
+      await refresh('cookie');
     } catch (err: any) {
       setError(errorText(err, 'Não foi possível entrar. Confira e-mail e senha.'));
     } finally {
@@ -314,7 +301,6 @@ export default function CustomerPage() {
 
   function logout() {
     if (token) void api(token).post('/customer/logout').catch(() => undefined);
-    sessionStorage.removeItem('droidpulse-customer-token');
     setToken(null);
     setMe(null);
     setTasks([]);
@@ -1026,10 +1012,7 @@ export default function CustomerPage() {
           initialName={me.customer.name}
           initialPhone={me.customer.phone}
           onNameChanged={() => refresh(token).catch(() => undefined)}
-          onTokenChanged={(newToken) => {
-            sessionStorage.setItem('droidpulse-customer-token', newToken);
-            setToken(newToken);
-          }}
+          onTokenChanged={() => setToken('cookie')}
         />
         <SupportSection apiSupport={me.support} />
       </main>
