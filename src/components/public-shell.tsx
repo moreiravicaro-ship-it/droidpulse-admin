@@ -46,7 +46,13 @@ export function PublicShell({
 
       <footer className="border-t border-white/10">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-6 text-sm text-dark-400 sm:px-6">
-          <p>DroidPulse — aparelhos Android operados a partir de uma farm caseira.</p>
+          <p>
+            DroidPulse, um produto da <strong className="text-dark-200">IVC Informática</strong> — assistência técnica
+            em Santana de Parnaíba e região (área de atendimento, sem loja física). Contato:{' '}
+            <a href="https://wa.me/5511950299838" className="underline-offset-4 hover:text-white hover:underline">WhatsApp (11) 95029-9838</a>{' '}
+            ·{' '}
+            <a href="mailto:ivcinformatica2026@gmail.com" className="underline-offset-4 hover:text-white hover:underline">ivcinformatica2026@gmail.com</a>
+          </p>
           <nav aria-label="Documentos" className="flex flex-wrap gap-x-4 gap-y-2">
             <Link href="/termos" className="underline-offset-4 hover:text-white hover:underline">
               Termos de uso

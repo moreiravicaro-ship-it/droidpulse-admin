@@ -113,6 +113,9 @@ ou evolução para MultiFernet.
 - Copie backups cifrados para fora do servidor (outra conta/região), com
   acesso mínimo e retenção definida. Backup no mesmo disco não protege contra
   perda do servidor.
+- Produção gratuita atual: `ops/backup-workflow.yml` instalado em `.github/workflows/` (GitHub Actions,
+  diário, artifact privado por 30 dias) — passo manual único de secrets e
+  procedimento completo em `ops/BACKUP.md`. Baixar 1x/mês p/ cópia offline.
 - Teste de restauração trimestral, em ambiente isolado:
 
 ```bash
@@ -148,15 +151,16 @@ de produção sem snapshot e plano de retorno.
 - [ ] Banco PostgreSQL persistente, backup cifrado externo e restauração testada.
 - [ ] `DROIDPULSE_SECRET_KEY`, chave de assinatura separada e senhas fortes no cofre.
 - [ ] 2FA do admin ativado e códigos de recuperação guardados offline.
-- [ ] CORS somente com o domínio real do portal.
+- [x] CORS somente com o domínio real do portal (vitrine Lovable fora do CORS).
 - [ ] `DROIDPULSE_TRUST_PROXY=1` somente atrás de proxy confiável que sobrescreve
       `X-Forwarded-For`; caso contrário, deixe `0`.
 - [ ] Allowlist de hosts de APK e teste com 1 aparelho real/proxy brasileiro.
 - [ ] Gateway de pagamento contratado, se houver Pix/cartão automático; webhook
       assinado, idempotência e conciliação testados.
-- [ ] E-mail transacional para verificação/recuperação, ou processo assistido
-      documentado e treinado.
-- [ ] Termos, privacidade, uso aceitável, reembolso e suporte revisados.
+- [x] Verificação de e-mail: código via SMTP opcional ou processo assistido
+      formalizado no portal (admin marca verificado após conferir identidade).
+      Recuperação de senha segue assistida sem SMTP.
+- [x] Termos/privacidade com fornecedor IVC, CDC 7 dias, cancelamento pelo portal e operadores; revisão jurídica final recomendada.
 - [ ] Monitoramento de uptime, disco, fila, erros e alertas de login/pedido.
 - [ ] Dependências atualizadas e `npm audit`/`pip-audit` executados em rede
       que permita consultar as bases de vulnerabilidade.

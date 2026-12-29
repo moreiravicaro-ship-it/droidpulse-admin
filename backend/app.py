@@ -5,6 +5,8 @@ import json
 import os
 import re
 import secrets
+import smtplib
+from email.message import EmailMessage
 import sqlite3
 import threading
 import time
@@ -399,8 +401,17 @@ def _init_db_once() -> None:
             "terms_version": "TEXT",
             "privacy_accepted_at": "TEXT",
             "deleted_at": "TEXT",
+            "email_verified_at": "TEXT",
+            "email_verification_requested_at": "TEXT",
+            "email_verification_code_hash": "TEXT",
+            "email_verification_expires_at": "TEXT",
         }.items():
             _add_column(conn, "customers", column, definition)
+        for column, definition in {
+            "cancel_at_period_end": "INTEGER NOT NULL DEFAULT 0",
+            "cancellation_requested_at": "TEXT",
+        }.items():
+            _add_column(conn, "orders", column, definition)
         for column, definition in {
             "plan_code": "TEXT",
             "source_order_id": "INTEGER REFERENCES orders(id) ON DELETE SET NULL",
@@ -1262,8 +1273,8 @@ def support_config() -> dict:
     if url and not re.match(r"^https://[A-Za-z0-9.-]+(?::443)?(?:/[^\s]*)?$", url):
         url = ""
     return {
-        "email": _env("SUPPORT_EMAIL", "DROIDPULSE_SUPPORT_EMAIL") or None,
-        "whatsapp": re.sub(r"\D", "", _env("SUPPORT_WHATSAPP", "DROIDPULSE_SUPPORT_WHATSAPP")) or None,
+        "email": _env("SUPPORT_EMAIL", "DROIDPULSE_SUPPORT_EMAIL") or "ivcinformatica2026@gmail.com",
+        "whatsapp": re.sub(r"\D", "", _env("SUPPORT_WHATSAPP", "DROIDPULSE_SUPPORT_WHATSAPP")) or "5511950299838",
         "url": url or None,
     }
 
@@ -1398,6 +1409,8 @@ def order_dict(row: dict, admin_view: bool = False) -> dict:
         "days_remaining": max(0, (parse_dt(period_end) - now()).days) if period_end and status == "active" else 0,
         "approved_at": row.get("approved_at"),
         "cancelled_at": row.get("cancelled_at"),
+        "cancel_at_period_end": bool(row.get("cancel_at_period_end")),
+        "cancellation_requested_at": row.get("cancellation_requested_at"),
         "suspended_at": row.get("suspended_at"),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -1568,17 +1581,32 @@ def customer_report_payment(order_id: int, request: Request, payload: ReportPaym
 
 @app.post("/customer/orders/{order_id}/cancel")
 def customer_cancel_order(order_id: int, customer: dict = Depends(require_customer)) -> dict:
+    """Cancela pelo portal: pendente cancela na hora; ativo/suspenso agenda
+    o encerramento para o fim do período já pago (sem renovação)."""
     with db() as conn:
         row = _own_order(conn, int(customer["id"]), order_id)
-        if row["status"] not in {"pending_payment", "pending_approval"}:
-            raise HTTPException(status_code=409, detail="Só é possível cancelar pedidos aguardando pagamento/aprovação. Para cancelar um plano ativo, fale com o suporte.")
-        conn.execute(
-            "UPDATE orders SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ?",
-            (iso(now()), iso(now()), order_id),
-        )
+        status = effective_order_status(row)
+        if status in {"pending_payment", "pending_approval"}:
+            conn.execute(
+                "UPDATE orders SET status = 'cancelled', cancelled_at = ?, updated_at = ? WHERE id = ?",
+                (iso(now()), iso(now()), order_id),
+            )
+            audit(conn, "customer", customer["id"], "order.cancelled", "order", order_id, {})
+            message = "Pedido cancelado."
+        elif status in {"active", "suspended"}:
+            if row.get("cancel_at_period_end"):
+                message = "Cancelamento já agendado para o fim do período atual."
+            else:
+                conn.execute(
+                    "UPDATE orders SET cancel_at_period_end = 1, cancellation_requested_at = ?, updated_at = ? WHERE id = ?",
+                    (iso(now()), iso(now()), order_id),
+                )
+                audit(conn, "customer", customer["id"], "order.cancellation_scheduled", "order", order_id, {"period_end": row.get("current_period_end")})
+                message = "Assinatura cancelada: o acesso continua até o fim do período já pago e não haverá renovação."
+        else:
+            raise HTTPException(status_code=409, detail="Este pedido já está encerrado e não pode ser cancelado.")
         row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
-        audit(conn, "customer", customer["id"], "order.cancelled", "order", order_id, {})
-    return order_dict(row)
+    return {**order_dict(row), "message": message}
 
 
 def profile_dict(customer: dict) -> dict:
@@ -1588,6 +1616,7 @@ def profile_dict(customer: dict) -> dict:
         "name": decrypt_text(customer.get("name")),
         "phone": decrypt_text(customer.get("phone")),
         "totp_enabled": bool(customer.get("totp_enabled")),
+        "email_verified": bool(customer.get("email_verified_at")),
         "terms_version": customer.get("terms_version"),
         "status": customer.get("status"),
         "created_at": customer.get("created_at"),
@@ -1750,6 +1779,109 @@ def admin_2fa_disable(payload: TotpConfirm, request: Request) -> dict:
         audit(conn, "admin", "admin", "admin.2fa_disabled", "admin", None, {})
     return {"message": "2FA do admin desativado. Faça login novamente."}
 
+class EmailVerifyConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    code: str = Field(min_length=6, max_length=6)
+
+
+def _send_email(to: str, subject: str, body: str) -> bool:
+    """SMTP opcional e gratuito (ex.: conta do provedor do dono). Sem SMTP,
+    a verificação é assistida pelo suporte — nenhum serviço pago é exigido."""
+    host = _env("SMTP_HOST", "DROIDPULSE_SMTP_HOST")
+    if not host:
+        return False
+    port = int(_env("SMTP_PORT", "DROIDPULSE_SMTP_PORT") or "587")
+    user = _env("SMTP_USER", "DROIDPULSE_SMTP_USER")
+    password = _env("SMTP_PASSWORD", "DROIDPULSE_SMTP_PASSWORD")
+    sender = _env("SMTP_FROM", "DROIDPULSE_SMTP_FROM") or user
+    if not sender:
+        return False
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = sender, to, subject
+    msg.set_content(body)
+    with smtplib.SMTP(host, port, timeout=15) as smtp:
+        smtp.starttls()
+        if user:
+            smtp.login(user, password)
+        smtp.send_message(msg)
+    return True
+
+
+@app.get("/customer/2fa/status")
+def customer_2fa_status(customer: dict = Depends(require_customer)) -> dict:
+    return {"totp_enabled": bool(customer.get("totp_enabled")), "email_verified": bool(customer.get("email_verified_at"))}
+
+
+@app.get("/admin/2fa/status", dependencies=[Depends(require_admin)])
+def admin_2fa_status() -> dict:
+    init_db()
+    with db() as conn:
+        row = conn.execute("SELECT totp_enabled FROM admin_security WHERE id = 1").fetchone()
+    return {"totp_enabled": bool(row and row.get("totp_enabled"))}
+
+
+@app.post("/customer/email-verification/request")
+def customer_email_verification_request(request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "email-verify-request", 5, 3600, str(customer["id"]))
+    if customer.get("email_verified_at"):
+        return {"email_verified": True, "message": "E-mail já verificado."}
+    code = f"{secrets.randbelow(1000000):06d}"
+    code_hash = hashlib.sha256(f"{customer['id']}:{code}".encode()).hexdigest()
+    expires = iso(now() + timedelta(minutes=30))
+    with db() as conn:
+        conn.execute(
+            "UPDATE customers SET email_verification_requested_at = ?, email_verification_code_hash = ?, email_verification_expires_at = ?, updated_at = ? WHERE id = ?",
+            (iso(now()), code_hash, expires, iso(now()), customer["id"]),
+        )
+        audit(conn, "customer", customer["id"], "customer.email_verification_requested", "customer", int(customer["id"]), {})
+    sent = False
+    try:
+        sent = _send_email(customer["email"], "Código de verificação DroidPulse", f"Seu código de verificação é {code}. Ele vale por 30 minutos. Se não foi você, ignore esta mensagem.")
+    except Exception:
+        sent = False
+    if sent:
+        return {"email_verified": False, "delivery": "email", "message": "Enviamos um código de 6 dígitos para o seu e-mail. Ele vale por 30 minutos."}
+    return {
+        "email_verified": False,
+        "delivery": "assisted",
+        "message": "Verificação assistida: fale com o suporte pelo WhatsApp/e-mail oficiais informando o e-mail da conta; após conferir que é você, o administrador marca o e-mail como verificado. Nunca envie senha ou código 2FA.",
+        "support": support_config(),
+    }
+
+
+@app.post("/customer/email-verification/confirm")
+def customer_email_verification_confirm(payload: EmailVerifyConfirm, request: Request, customer: dict = Depends(require_customer)) -> dict:
+    enforce_rate_limit(request, "email-verify-confirm", 10, 3600, str(customer["id"]))
+    expected = customer.get("email_verification_code_hash")
+    expires = customer.get("email_verification_expires_at")
+    provided = hashlib.sha256(f"{customer['id']}:{payload.code}".encode()).hexdigest()
+    if not expected or not expires or parse_dt(expires) <= now() or not secrets.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Código inválido ou expirado. Solicite um novo código.")
+    with db() as conn:
+        conn.execute(
+            "UPDATE customers SET email_verified_at = ?, email_verification_code_hash = NULL, email_verification_expires_at = NULL, updated_at = ? WHERE id = ?",
+            (iso(now()), iso(now()), customer["id"]),
+        )
+        audit(conn, "customer", customer["id"], "customer.email_verified", "customer", int(customer["id"]), {"method": "code"})
+    return {"email_verified": True, "message": "E-mail verificado."}
+
+
+@app.post("/admin/customers/{customer_id}/verify-email", dependencies=[Depends(require_admin)])
+def admin_verify_customer_email(customer_id: int) -> dict:
+    """Verificação assistida: só após conferir a identidade pelo canal oficial."""
+    init_db()
+    with db() as conn:
+        customer = conn.execute("SELECT id FROM customers WHERE id = ?", (customer_id,)).fetchone()
+        if not customer:
+            raise HTTPException(status_code=404, detail="Cliente não encontrado")
+        conn.execute(
+            "UPDATE customers SET email_verified_at = ?, email_verification_code_hash = NULL, email_verification_expires_at = NULL, updated_at = ? WHERE id = ?",
+            (iso(now()), iso(now()), customer_id),
+        )
+        audit(conn, "admin", "admin", "customer.email_verified", "customer", customer_id, {"method": "assisted"})
+    return {"email_verified": True, "message": "E-mail marcado como verificado (processo assistido)."}
+
+
 @app.get("/customer/data-export")
 def customer_data_export(request: Request, customer: dict = Depends(require_customer)) -> dict:
     enforce_rate_limit(request, "data-export", 5, 3600, str(customer["id"]))
@@ -1770,7 +1902,7 @@ def customer_delete_account(payload: AccountDelete, request: Request, customer: 
     with db() as conn:
         active = conn.execute("SELECT id FROM orders WHERE customer_id = ? AND status = 'active'", (customer["id"],)).fetchone()
         if active:
-            raise HTTPException(status_code=409, detail="Cancele/encerre a assinatura ativa com o suporte antes de excluir a conta")
+            raise HTTPException(status_code=409, detail="Cancele a assinatura ativa no portal (Assinatura e pedidos) e aguarde o fim do período antes de excluir a conta")
         # Minimização: remove conteúdo pessoal e mantém apenas registros
         # financeiros/operacionais anonimizados pelo período legal aplicável.
         conn.execute("DELETE FROM support_messages WHERE ticket_id IN (SELECT id FROM support_tickets WHERE customer_id = ?)", (customer["id"],))

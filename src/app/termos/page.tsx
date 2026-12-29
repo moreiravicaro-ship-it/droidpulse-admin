@@ -62,7 +62,35 @@ export default function TermsPage() {
           </p>
         </LegalSection>
 
-        <LegalSection title="5. Limitações e alterações">
+        <LegalSection title="5. Cancelamento, arrependimento e reembolso">
+          <p>
+            Você pode cancelar a assinatura a qualquer momento pelo portal do cliente (Assinatura e pedidos). Em
+            plano ativo, o cancelamento vale para o fim do período já pago, sem renovação e sem multa.
+          </p>
+          <p>
+            <strong>Direito de arrependimento (CDC, art. 49):</strong> como a contratação é feita fora de loja
+            física, você tem <strong>7 dias corridos</strong>, contados da contratação, para desistir e receber o
+            valor pago de volta, sem precisar justificar. Para exercer, fale com o suporte pelo WhatsApp (11)
+            95029-9838 ou pelo e-mail ivcinformatica2026@gmail.com; a devolução é feita pelo mesmo meio de
+            pagamento (Pix), após a conferência do pedido.
+          </p>
+          <p>
+            Fora do prazo de arrependimento, o cancelamento encerra a renovação e o acesso continua até o fim do
+            período pago, sem reembolso proporcional do período já utilizado, salvo falha do serviço imputável ao
+            fornecedor, caso em que avaliamos a devolução proporcional.
+          </p>
+        </LegalSection>
+
+        <LegalSection title="6. Quem fornece o serviço">
+          <p>
+            O DroidPulse é um produto da <strong>IVC Informática</strong>, assistência técnica com atendimento em
+            Santana de Parnaíba e região (empresa de área de atendimento, sem loja física). Contato formal:
+            WhatsApp (11) 95029-9838 e e-mail ivcinformatica2026@gmail.com. Estes termos não substituem os
+            direitos garantidos pelo Código de Defesa do Consumidor.
+          </p>
+        </LegalSection>
+
+        <LegalSection title="7. Limitações e alterações">
           <p>
             O serviço é fornecido “como está”, dentro da capacidade estimada da farm. Não nos responsabilizamos por
             banimentos, restrições ou perdas decorrentes do uso que você fizer das plataformas de terceiros. Estes

@@ -25,7 +25,7 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: DROIDPULSE_ADMIN_EMAIL
-        value: moreiravicaro@gmail.com
+        sync: false  # preencher no painel do Render; nunca versionar e-mail pessoal
       - key: DROIDPULSE_ADMIN_PASSWORD
         sync: false
       - key: DROIDPULSE_ADMIN_TOKEN
@@ -35,7 +35,7 @@ services:
       - key: DROIDPULSE_SECRET_KEY
         sync: false
       - key: DROIDPULSE_CORS_ORIGINS
-        value: https://droidpulse-admin.onrender.com,https://droidpulse.lovable.app
+        value: https://droidpulse-admin.onrender.com  # vitrine Lovable não chama a API
       - key: DROIDPULSE_PUBLIC_SITE_URL
         value: https://droidpulse.lovable.app
       - key: DROIDPULSE_PUBLIC_APP_URL

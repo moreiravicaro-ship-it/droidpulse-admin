@@ -181,6 +181,11 @@ export default function PlansPage() {
             <li>É uma farm caseira: queda de luz/internet em casa pode interromper os aparelhos.</li>
             <li>Enquanto o provedor estiver em modo simulação, nenhum Android real é acionado — o portal avisa.</li>
             <li>Tela remota ao vivo só quando o streaming for configurado; nada de imagem fingida.</li>
+            <li>
+              Não funcionou ou o suporte não atendeu? Você tem <strong className="text-white">7 dias corridos</strong>{' '}
+              para desistir e receber seu dinheiro de volta, conforme o Código de Defesa do Consumidor.
+            </li>
+            <li>Cancelamento pelo portal, sem multa: o acesso vai até o fim do período já pago.</li>
           </ul>
           <p className="mt-3 text-sm text-dark-300">
             Leia os{' '}

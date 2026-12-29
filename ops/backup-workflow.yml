@@ -1,0 +1,40 @@
+name: Backup cifrado do banco (gratuito)
+# Roda fora do Render/Neon: GitHub Actions (grátis em repo público/privado
+# dentro da cota) gera dump cifrado e guarda como artifact privado por 30 dias.
+# Secrets necessários (Settings > Secrets and variables > Actions):
+#   DATABASE_URL               connection string do Neon (somente leitura se possível)
+#   BACKUP_ENCRYPTION_PASSPHRASE  frase longa guardada também offline pelo dono
+# Nenhum valor secreto fica no repositório. Artifact expira: baixe 1x/mês e
+# guarde cópia offline (Drive externo/pendrive) — ver ops/BACKUP.md.
+on:
+  schedule:
+    - cron: '17 6 * * *'  # diário ~03:17 America/Sao_Paulo
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar cliente PostgreSQL
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+      - name: Gerar backup cifrado
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_ENCRYPTION_PASSPHRASE: ${{ secrets.BACKUP_ENCRYPTION_PASSPHRASE }}
+          BACKUP_DIR: backups
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$BACKUP_ENCRYPTION_PASSPHRASE" ]; then
+            echo "::error::Configure os secrets DATABASE_URL e BACKUP_ENCRYPTION_PASSPHRASE (ver ops/BACKUP.md)"
+            exit 1
+          fi
+          sh ops/backup-postgres.sh
+      - name: Guardar artifact privado (30 dias)
+        uses: actions/upload-artifact@v4
+        with:
+          name: droidpulse-backup-${{ github.run_id }}
+          path: backups/
+          retention-days: 30
+          if-no-files-found: error

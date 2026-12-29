@@ -19,6 +19,7 @@ import {
   Ban,
   ListTodo,
   LifeBuoy,
+  ShieldCheck,
   Save,
   CheckCircle2,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ import { ShiftsTable } from './shifts-table';
 import { RevenueChart } from './revenue-chart';
 import { LicenseModal } from './license-modal';
 import { AdminOrders } from './admin-orders';
+import { AdminSecurity } from './admin-security';
 import { AdminCustomers, AdminSupport, AdminTasks } from './admin-people';
 import Link from 'next/link';
 import axios from 'axios';
@@ -43,7 +45,7 @@ import {
   statusLabel,
 } from './farm-status';
 
-type TabId = 'overview' | 'devices' | 'shifts' | 'licenses' | 'orders' | 'customers' | 'tasks' | 'support';
+type TabId = 'overview' | 'devices' | 'shifts' | 'licenses' | 'orders' | 'customers' | 'tasks' | 'support' | 'security';
 
 const TABS: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'overview', label: 'Visão geral', icon: LayoutDashboard },
@@ -54,6 +56,7 @@ const TABS: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'customers', label: 'Clientes', icon: Users },
   { id: 'tasks', label: 'Tarefas', icon: ListTodo },
   { id: 'support', label: 'Suporte', icon: LifeBuoy },
+  { id: 'security', label: 'Segurança', icon: ShieldCheck },
 ];
 
 export function Dashboard() {
@@ -266,6 +269,12 @@ export function Dashboard() {
         {activeTab === 'support' && (
           <div id="support-panel" role="tabpanel" aria-labelledby="support-tab" className="mt-6 animate-fade-in">
             <AdminSupport adminToken={adminToken} onOpenOrders={() => setActiveTab('orders')} />
+          </div>
+        )}
+
+        {activeTab === 'security' && (
+          <div id="security-panel" role="tabpanel" aria-labelledby="security-tab" className="mt-6 animate-fade-in">
+            <AdminSecurity />
           </div>
         )}
 

@@ -28,9 +28,11 @@ export default function PrivacyPage() {
 
         <LegalSection title="Compartilhamento">
           <p>
-            Dados podem passar por provedores necessários à operação (por exemplo, VMOS, quando contratado, ou
-            serviços de hospedagem da API/portal), apenas na medida necessária para prestar o serviço. Em modo
-            simulação, nenhum aparelho externo é acionado.
+            Operadores necessários à operação, apenas na medida necessária para prestar o serviço: hospedagem do
+            portal/API (Render), banco de dados (Neon), vitrine pública (Lovable, sem login nem dados pessoais) e,
+            quando contratado, provedor de aparelhos (ex.: VMOS). Em modo simulação, nenhum aparelho externo é
+            acionado. Bases legais (LGPD, art. 7º): execução do contrato (conta, licença, tarefas), obrigação
+            legal (registros de pagamento) e legítimo interesse (segurança e prevenção de abuso).
           </p>
           <p>
             Não insira senhas de terceiros, documentos ou dados sensíveis nas tarefas. As contas que você acessar
@@ -46,12 +48,21 @@ export default function PrivacyPage() {
           </p>
         </LegalSection>
 
+        <LegalSection title="Cookies e armazenamento local">
+          <p>
+            Não usamos cookies de rastreio ou publicidade. O portal guarda apenas o token da sua sessão no
+            armazenamento da aba do navegador (sessionStorage), que é apagado ao fechar a aba, para manter você
+            conectado com segurança.
+          </p>
+        </LegalSection>
+
         <LegalSection title="Seus direitos">
           <p>
             Você pode exportar seus dados e pedir acesso, correção ou exclusão pelo portal/suporte, bem como
-            informações sobre o tratamento. A exclusão encerra a conta e remove/anonimiza dados pessoais,
-            ressalvados registros mínimos que a lei exija manter. Nunca envie CPF, documento, cartão, senha ou
-            código de autenticação pelo suporte.
+            informações sobre o tratamento — direto no portal, em Perfil e configurações (exportar/excluir), ou
+            pelo canal de privacidade da IVC Informática: ivcinformatica2026@gmail.com / WhatsApp (11) 95029-9838.
+            A exclusão encerra a conta e remove/anonimiza dados pessoais, ressalvados registros mínimos que a lei
+            exija manter. Nunca envie CPF, documento, cartão, senha ou código de autenticação pelo suporte.
           </p>
         </LegalSection>
       </div>

@@ -56,6 +56,7 @@ export interface CustomerOrder {
   paymentReportedAt?: string;
   periodEnd?: string;
   daysRemaining?: number;
+  cancelAtPeriodEnd?: boolean;
 }
 
 export function normalizeOrder(raw: any): CustomerOrder {
@@ -83,6 +84,7 @@ export function normalizeOrder(raw: any): CustomerOrder {
     paymentReportedAt: raw?.payment_reported_at || undefined,
     periodEnd: raw?.current_period_end || undefined,
     daysRemaining: typeof raw?.days_remaining === 'number' ? raw.days_remaining : undefined,
+    cancelAtPeriodEnd: Boolean(raw?.cancel_at_period_end),
   };
 }
 
@@ -263,13 +265,17 @@ export function OrdersSection({
   }
 
   async function cancelOrder(order: CustomerOrder) {
-    if (!confirm(`Cancelar o pedido #${order.id} (${order.planLabel})?`)) return;
+    const active = ['active', 'suspended'].includes(order.status);
+    const prompt = active
+      ? `Cancelar a assinatura ${order.planLabel}? O acesso continua até o fim do período já pago${order.periodEnd ? ` (${new Date(order.periodEnd).toLocaleDateString('pt-BR')})` : ''} e não haverá renovação.`
+      : `Cancelar o pedido #${order.id} (${order.planLabel})?`;
+    if (!confirm(prompt)) return;
     setBusy(`cancel-${order.id}`);
     setError(null);
     setMessage(null);
     try {
-      await client().post(`/customer/orders/${order.id}/cancel`);
-      setMessage(`Pedido #${order.id} cancelado.`);
+      const response = await client().post(`/customer/orders/${order.id}/cancel`);
+      setMessage(response.data?.message || `Pedido #${order.id} cancelado.`);
       await loadOrders();
       onChanged?.();
     } catch (err: any) {
@@ -500,16 +506,32 @@ export function OrdersSection({
                   )}
 
                   {['pending_approval', 'awaiting_approval', 'payment_reported'].includes(order.status) && (
-                    <p className="mt-3 text-sm leading-relaxed text-dark-300">
-                      Pagamento informado. Aguardando a conferência e aprovação manual do administrador; a licença é
-                      liberada em seguida.
-                    </p>
+                    <>
+                      <p className="mt-3 text-sm leading-relaxed text-dark-300">
+                        Pagamento informado. Aguardando a conferência e aprovação manual do administrador; a licença é
+                        liberada em seguida.
+                      </p>
+                      <button type="button" disabled={busy !== null} onClick={() => cancelOrder(order)} className="dp-btn-danger mt-3">
+                        Cancelar pedido
+                      </button>
+                    </>
                   )}
                   {order.status === 'active' && (
-                    <p className="mt-3 text-sm leading-relaxed text-green-200">
-                      Assinatura ativa{order.periodEnd ? ` até ${new Date(order.periodEnd).toLocaleDateString('pt-BR')}` : ''}.
-                      Licença e aparelhos estão liberados nas seções acima.
-                    </p>
+                    <>
+                      <p className="mt-3 text-sm leading-relaxed text-green-200">
+                        Assinatura ativa{order.periodEnd ? ` até ${new Date(order.periodEnd).toLocaleDateString('pt-BR')}` : ''}.
+                        Licença e aparelhos estão liberados nas seções acima.
+                      </p>
+                      {order.cancelAtPeriodEnd ? (
+                        <p className="mt-2 text-sm text-amber-300">
+                          Cancelamento agendado: o acesso termina no fim do período atual e não haverá renovação.
+                        </p>
+                      ) : (
+                        <button type="button" disabled={busy !== null} onClick={() => cancelOrder(order)} className="dp-btn-danger mt-3">
+                          Cancelar assinatura
+                        </button>
+                      )}
+                    </>
                   )}
                   {order.status === 'approved' && (
                     <p className="mt-3 text-sm leading-relaxed text-green-200">
@@ -536,9 +558,16 @@ export function OrdersSection({
                     </p>
                   )}
                   {order.status === 'suspended' && (
-                    <p className="mt-3 text-sm text-red-300">
-                      Assinatura suspensa. Fale com o suporte para regularizar.
-                    </p>
+                    <>
+                      <p className="mt-3 text-sm text-red-300">
+                        Assinatura suspensa. Fale com o suporte para regularizar.
+                      </p>
+                      {!order.cancelAtPeriodEnd && (
+                        <button type="button" disabled={busy !== null} onClick={() => cancelOrder(order)} className="dp-btn-danger mt-3">
+                          Cancelar assinatura
+                        </button>
+                      )}
+                    </>
                   )}
                 </li>
               );
@@ -572,11 +601,87 @@ export function ProfileSection({
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [totpEnabled, setTotpEnabled] = useState<boolean | null>(null);
+  const [emailVerified, setEmailVerified] = useState<boolean | null>(null);
+  const [totpSecret, setTotpSecret] = useState('');
+  const [totpUri, setTotpUri] = useState('');
+  const [securityPassword, setSecurityPassword] = useState('');
+  const [totpCodeInput, setTotpCodeInput] = useState('');
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [emailCode, setEmailCode] = useState('');
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirm, setDeleteConfirm] = useState('');
 
   const client = useCallback(
     () => axios.create({ baseURL: API_URL, timeout: 30000, headers: { Authorization: `Bearer ${token}` } }),
     [token],
   );
+
+  useEffect(() => {
+    client()
+      .get('/customer/profile')
+      .then((r) => {
+        setTotpEnabled(Boolean(r.data?.customer?.totp_enabled));
+        setEmailVerified(Boolean(r.data?.customer?.email_verified));
+      })
+      .catch(() => undefined);
+  }, [client]);
+
+  async function runSecurity(key: string, action: () => Promise<void>, fallback: string) {
+    setBusy(key); setError(null); setMessage(null);
+    try { await action(); } catch (err: any) { setError(errorText(err, fallback)); } finally { setBusy(null); }
+  }
+
+  const setup2fa = () => runSecurity('2fa-setup', async () => {
+    const r = await client().post('/customer/2fa/setup');
+    setTotpSecret(r.data?.secret || ''); setTotpUri(r.data?.otpauth_uri || '');
+    setMessage('Adicione a chave ao seu autenticador (Google Authenticator, Authy etc.), guarde-a fora do portal e confirme abaixo com sua senha + código de 6 dígitos.');
+  }, 'Não foi possível iniciar a ativação do 2FA.');
+
+  const confirm2fa = () => runSecurity('2fa-confirm', async () => {
+    const r = await client().post('/customer/2fa/confirm', { password: securityPassword, code: totpCodeInput });
+    if (r.data?.access_token) onTokenChanged?.(r.data.access_token);
+    setRecoveryCodes(Array.isArray(r.data?.recovery_codes) ? r.data.recovery_codes : []);
+    setTotpEnabled(true); setTotpSecret(''); setTotpUri(''); setSecurityPassword(''); setTotpCodeInput('');
+    setMessage('2FA ativado. Guarde os códigos de recuperação abaixo em local seguro e offline (papel ou cofre de senhas). Eles não serão exibidos novamente.');
+  }, 'Senha ou código 2FA inválido.');
+
+  const disable2fa = () => runSecurity('2fa-disable', async () => {
+    const r = await client().post('/customer/2fa/disable', { password: securityPassword, code: totpCodeInput });
+    if (r.data?.access_token) onTokenChanged?.(r.data.access_token);
+    setTotpEnabled(false); setRecoveryCodes([]); setSecurityPassword(''); setTotpCodeInput('');
+    setMessage('2FA desativado.');
+  }, 'Senha ou código 2FA inválido.');
+
+  const requestEmailVerification = () => runSecurity('email-verify', async () => {
+    const r = await client().post('/customer/email-verification/request');
+    if (r.data?.email_verified) setEmailVerified(true);
+    setMessage(r.data?.message || 'Solicitação registrada.');
+  }, 'Não foi possível solicitar a verificação de e-mail.');
+
+  const confirmEmailVerification = () => runSecurity('email-confirm', async () => {
+    await client().post('/customer/email-verification/confirm', { code: emailCode });
+    setEmailVerified(true); setEmailCode(''); setMessage('E-mail verificado.');
+  }, 'Código inválido ou expirado.');
+
+  const exportData = () => runSecurity('export', async () => {
+    const r = await client().get('/customer/data-export');
+    const blob = new Blob([JSON.stringify(r.data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'droidpulse-meus-dados.json'; a.click();
+    URL.revokeObjectURL(url);
+    setMessage('Arquivo com seus dados baixado (JSON).');
+  }, 'Não foi possível exportar seus dados.');
+
+  const deleteAccount = () => {
+    if (!confirm('Excluir sua conta e dados pessoais? Esta ação não pode ser desfeita.')) return;
+    void runSecurity('delete', async () => {
+      const r = await client().delete('/customer/account', { data: { password: deletePassword, confirm: deleteConfirm } });
+      setMessage(r.data?.message || 'Conta excluída. Você será desconectado.');
+      setTimeout(() => window.location.reload(), 1500);
+    }, 'Não foi possível excluir a conta. Confira a senha e se não há assinatura ativa.');
+  };
 
   async function saveProfile(event: React.FormEvent) {
     event.preventDefault();
@@ -731,6 +836,99 @@ export function ProfileSection({
             Trocar senha
           </button>
         </form>
+      </div>
+
+      <div className="mt-8 space-y-6 border-t border-white/10 pt-6">
+        <div>
+          <h3 className="font-semibold text-white">Segurança da conta</h3>
+          <p className="mt-1 text-sm text-dark-400">
+            E-mail: {emailVerified === null ? '…' : emailVerified ? 'verificado ✓' : 'ainda não verificado'} · 2FA:{' '}
+            {totpEnabled === null ? '…' : totpEnabled ? 'ativado ✓' : 'desativado'}
+          </p>
+          {!emailVerified && (
+            <div className="mt-3 flex flex-wrap items-end gap-2">
+              <button type="button" disabled={busy !== null} onClick={requestEmailVerification} className="dp-btn-ghost">
+                Verificar meu e-mail
+              </button>
+              <div>
+                <label htmlFor="email-code" className="dp-label">Código recebido (se enviado por e-mail)</label>
+                <input id="email-code" className="dp-input" inputMode="numeric" maxLength={6} value={emailCode} onChange={(e) => setEmailCode(e.target.value.replace(/\D/g, ''))} placeholder="000000" />
+              </div>
+              <button type="button" disabled={busy !== null || emailCode.length !== 6} onClick={confirmEmailVerification} className="dp-btn-ghost">
+                Confirmar código
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div>
+          <h3 className="font-semibold text-white">Autenticação em duas etapas (2FA)</h3>
+          <p className="mt-1 text-sm leading-relaxed text-dark-400">
+            Use um aplicativo autenticador. Guarde a chave e os códigos de recuperação <strong>offline</strong> (papel ou
+            cofre de senhas) — nunca compartilhe com ninguém, nem com o suporte.
+          </p>
+          {totpSecret && (
+            <div className="mt-3 rounded-lg bg-dark-800 p-3 text-sm">
+              <p className="text-dark-300">Chave manual (digite no autenticador):</p>
+              <code className="mt-1 block break-all font-mono text-green-300">{totpSecret}</code>
+              {totpUri && <p className="mt-2 break-all text-xs text-dark-400">{totpUri}</p>}
+            </div>
+          )}
+          {recoveryCodes.length > 0 && (
+            <div className="mt-3 rounded-lg bg-dark-800 p-3 text-sm" role="alert">
+              <p className="font-medium text-amber-300">Códigos de recuperação — guarde agora, offline:</p>
+              <ul className="mt-2 grid grid-cols-2 gap-1 font-mono text-green-300">
+                {recoveryCodes.map((code) => (<li key={code}>{code}</li>))}
+              </ul>
+            </div>
+          )}
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="security-password" className="dp-label">Sua senha</label>
+              <input id="security-password" className="dp-input" type="password" autoComplete="current-password" value={securityPassword} onChange={(e) => setSecurityPassword(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="security-totp" className="dp-label">Código do autenticador (6 dígitos)</label>
+              <input id="security-totp" className="dp-input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={totpCodeInput} onChange={(e) => setTotpCodeInput(e.target.value.replace(/\D/g, ''))} placeholder="000000" />
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {!totpEnabled && !totpSecret && (
+              <button type="button" disabled={busy !== null} onClick={setup2fa} className="dp-btn-primary">Ativar 2FA</button>
+            )}
+            {!totpEnabled && totpSecret && (
+              <button type="button" disabled={busy !== null || !securityPassword || totpCodeInput.length !== 6} onClick={confirm2fa} className="dp-btn-primary">
+                Confirmar ativação do 2FA
+              </button>
+            )}
+            {totpEnabled && (
+              <button type="button" disabled={busy !== null || !securityPassword || totpCodeInput.length !== 6} onClick={disable2fa} className="dp-btn-danger">
+                Desativar 2FA
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div>
+          <h3 className="font-semibold text-white">Meus dados (LGPD)</h3>
+          <p className="mt-1 text-sm text-dark-400">Baixe uma cópia dos seus dados ou exclua sua conta. A exclusão remove/anonimiza dados pessoais, ressalvados registros que a lei exige reter.</p>
+          <button type="button" disabled={busy !== null} onClick={exportData} className="dp-btn-ghost mt-3">
+            Exportar meus dados (JSON)
+          </button>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="delete-password" className="dp-label">Senha para excluir a conta</label>
+              <input id="delete-password" className="dp-input" type="password" autoComplete="current-password" value={deletePassword} onChange={(e) => setDeletePassword(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="delete-confirm" className="dp-label">Digite EXCLUIR para confirmar</label>
+              <input id="delete-confirm" className="dp-input" value={deleteConfirm} onChange={(e) => setDeleteConfirm(e.target.value)} placeholder="EXCLUIR" />
+            </div>
+          </div>
+          <button type="button" disabled={busy !== null || !deletePassword || deleteConfirm !== 'EXCLUIR'} onClick={deleteAccount} className="dp-btn-danger mt-3">
+            Excluir minha conta
+          </button>
+        </div>
       </div>
     </section>
   );
