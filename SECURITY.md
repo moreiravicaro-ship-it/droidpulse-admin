@@ -162,8 +162,12 @@ de produção sem snapshot e plano de retorno.
       Recuperação de senha segue assistida sem SMTP.
 - [x] Termos/privacidade com fornecedor IVC, CDC 7 dias, cancelamento pelo portal e operadores; revisão jurídica final recomendada.
 - [ ] Monitoramento de uptime, disco, fila, erros e alertas de login/pedido.
-- [ ] Dependências atualizadas e `npm audit`/`pip-audit` executados em rede
-      que permita consultar as bases de vulnerabilidade.
+- [x] Dependabot ativo (npm/pip/actions) e rotina mensal em
+      `ops/VULNERABILIDADES.md`; `pip-audit` limpo em 2026-12-29, `npm audit`
+      roda no CI (rede local bloqueia). CI pronto em `ops/ci-workflow.yml`,
+      falta instalar em `.github/workflows/ci.yml` (escopo workflow).
+- [x] Branch protection básica na main (sem force-push/exclusão); endurecer
+      com status checks após o CI rodar verde.
 
 ## Resposta a incidente/vazamento
 

@@ -90,7 +90,15 @@ export default function TermsPage() {
           </p>
         </LegalSection>
 
-        <LegalSection title="7. Limitações e alterações">
+        <LegalSection title="7. Transparência sobre IA">
+          <p>
+            Parte dos vídeos e imagens de divulgação da IVC Informática é gerada com ajuda de inteligência
+            artificial e revisada por uma pessoa antes de publicar. Isso não altera o serviço contratado: o
+            atendimento é humano e nenhuma promessa de resultado é feita por conteúdo gerado por IA.
+          </p>
+        </LegalSection>
+
+        <LegalSection title="8. Limitações e alterações">
           <p>
             O serviço é fornecido “como está”, dentro da capacidade estimada da farm. Não nos responsabilizamos por
             banimentos, restrições ou perdas decorrentes do uso que você fizer das plataformas de terceiros. Estes

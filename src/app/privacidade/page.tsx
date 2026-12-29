@@ -28,11 +28,20 @@ export default function PrivacyPage() {
 
         <LegalSection title="Compartilhamento">
           <p>
-            Operadores necessários à operação, apenas na medida necessária para prestar o serviço: hospedagem do
-            portal/API (Render), banco de dados (Neon), vitrine pública (Lovable, sem login nem dados pessoais) e,
-            quando contratado, provedor de aparelhos (ex.: VMOS). Em modo simulação, nenhum aparelho externo é
-            acionado. Bases legais (LGPD, art. 7º): execução do contrato (conta, licença, tarefas), obrigação
-            legal (registros de pagamento) e legítimo interesse (segurança e prevenção de abuso).
+            Operadores necessários à operação, apenas na medida necessária para prestar o serviço, sob os termos
+            públicos de cada provedor (não afirmamos contrato/DPA específico além desses termos):
+          </p>
+          <ul className="list-disc space-y-2 pl-5">
+            <li><strong>Render</strong> — hospedagem do portal do cliente e da API.</li>
+            <li><strong>Neon</strong> — banco de dados PostgreSQL (contas, pedidos, licenças, tarefas).</li>
+            <li><strong>Lovable</strong> — vitrine pública institucional, sem login e sem dados pessoais.</li>
+            <li><strong>Provedor de aparelhos</strong> (ex.: VMOS), somente quando contratado e ativado.</li>
+            <li><strong>GitHub</strong> — código-fonte e backup cifrado do banco (arquivo cifrado, acesso restrito).</li>
+          </ul>
+          <p>
+            Em modo simulação, nenhum aparelho externo é acionado. Bases legais (LGPD, art. 7º): execução do
+            contrato (conta, licença, tarefas), obrigação legal (registros de pagamento) e legítimo interesse
+            (segurança e prevenção de abuso).
           </p>
           <p>
             Não insira senhas de terceiros, documentos ou dados sensíveis nas tarefas. As contas que você acessar
@@ -45,6 +54,15 @@ export default function PrivacyPage() {
             Mantemos os dados enquanto sua conta/licença estiver ativa e pelo prazo necessário para obrigações
             legais e registros de pagamento. Aplicamos controles razoáveis de acesso (autenticação, separação entre
             clientes e painel administrativo restrito).
+          </p>
+        </LegalSection>
+
+        <LegalSection title="Inteligência artificial">
+          <p>
+            Parte do conteúdo de divulgação da IVC Informática (vídeos e imagens nas redes) é produzida com ajuda
+            de inteligência artificial e revisada por uma pessoa antes de publicar. Seus dados de conta não são
+            usados para treinar modelos de IA de terceiros. O atendimento e os serviços são prestados por pessoa
+            real.
           </p>
         </LegalSection>
 
