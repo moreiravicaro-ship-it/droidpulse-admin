@@ -1,0 +1,23 @@
+# Monitoramento gratuito: instale como .github/workflows/monitor.yml
+# (mesmo passo manual dos outros workflows). Se algo cair, o job falha e
+# o GitHub avisa por e-mail — sem Sentry/serviço pago.
+name: monitor
+on:
+  schedule:
+    - cron: "*/30 11-23 * * 1-6"  # horário comercial BRT aprox.
+  workflow_dispatch:
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: API health/ready/plans
+        run: |
+          for url in https://droidpulse-api.onrender.com/health https://droidpulse-api.onrender.com/ready https://droidpulse-api.onrender.com/public/plans; do
+            echo "== $url"
+            curl -fsS --max-time 90 --retry 3 --retry-delay 20 "$url" || exit 1
+            echo
+          done
+      - name: Portal e vitrine
+        run: |
+          curl -fsS --max-time 90 --retry 3 --retry-delay 20 -o /dev/null https://droidpulse-admin.onrender.com/planos
+          curl -fsS --max-time 60 --retry 2 --retry-delay 15 -o /dev/null https://droidpulse.lovable.app/
