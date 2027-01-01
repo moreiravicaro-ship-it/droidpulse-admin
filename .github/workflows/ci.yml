@@ -1,0 +1,40 @@
+name: CI — testes e auditoria de dependências
+# INSTALAR em .github/workflows/ci.yml (token atual sem escopo `workflow`;
+# ver ops/VULNERABILIDADES.md). Gratuito em repositório público.
+on:
+  push: { branches: [main] }
+  pull_request: {}
+  schedule:
+    - cron: '23 7 1 * *'  # varredura mensal de vulnerabilidades (dia 1)
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Instalar dependências
+        run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt pip-audit
+      - name: Testes backend
+        env:
+          DROIDPULSE_ENV: test
+          DROIDPULSE_ADMIN_TOKEN: ci-token-0123456789-0123456789-abcd
+        run: cd backend && python -m pytest tests/ -q
+      - name: Auditoria de dependências Python
+        run: pip-audit -r backend/requirements.txt
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20', cache: npm }
+      - run: npm ci
+      - name: Typecheck e build
+        run: npx tsc --noEmit && npm run build
+      - name: Auditoria de dependências npm (falha em high/critical)
+        run: npm audit --audit-level=high
